@@ -1,0 +1,1 @@
+Uses SoulsFormatsNEXT https://github.com/soulsmods/SoulsFormatsNEXT

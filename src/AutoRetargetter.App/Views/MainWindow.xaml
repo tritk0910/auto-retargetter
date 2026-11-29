@@ -1,0 +1,669 @@
+<Window x:Class="AutoRetargetter.App.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:AutoRetargetter.App.ViewModels"
+        xmlns:ctl="clr-namespace:AutoRetargetter.App.Controls"
+        xmlns:glwpf="clr-namespace:OpenTK.Wpf;assembly=GLWpfControl"
+        Title="{Binding Title}" Width="1600" Height="950" MinWidth="1000" MinHeight="600"
+        Style="{StaticResource {x:Type Window}}"
+        PreviewKeyDown="Window_PreviewKeyDown" Closing="Window_Closing">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolVis" />
+        <ctl:InverseBoolConverter x:Key="InverseBool" />
+        <ctl:EnumIsConverter x:Key="EnumIs" />
+
+        <Style x:Key="ViewToggle" TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+            <Setter Property="Background" Value="#CC2B2D30" />
+            <Setter Property="Padding" Value="7,2" />
+            <Setter Property="Margin" Value="0,0,3,0" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+
+        <Style x:Key="SectionGrid" TargetType="Grid">
+            <Setter Property="Margin" Value="0,2" />
+        </Style>
+
+        <DataTemplate x:Key="LogItemTemplate">
+            <TextBlock x:Name="t" TextWrapping="Wrap">
+                <Run Text="{Binding TimeText, Mode=OneWay}" Foreground="#6F737A" />
+                <Run Text="{Binding Message, Mode=OneWay}" />
+            </TextBlock>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Level}" Value="Error">
+                    <Setter TargetName="t" Property="Foreground" Value="#FF7A72" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="Warning">
+                    <Setter TargetName="t" Property="Foreground" Value="#E8B44A" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Level}" Value="Success">
+                    <Setter TargetName="t" Property="Foreground" Value="#6FD38A" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </Window.Resources>
+
+    <DockPanel>
+        <!-- ======================================================== menu -->
+        <Menu DockPanel.Dock="Top" Padding="2">
+            <MenuItem Header="_File">
+                <MenuItem Header="_New project" InputGestureText="Ctrl+N" Click="New_Click" />
+                <MenuItem Header="_Open project…" InputGestureText="Ctrl+O" Click="Open_Click" />
+                <MenuItem x:Name="RecentMenu" Header="Open _recent" SubmenuOpened="RecentMenu_SubmenuOpened">
+                    <MenuItem Header="(empty)" IsEnabled="False" />
+                </MenuItem>
+                <Separator />
+                <MenuItem Header="_Save project" InputGestureText="Ctrl+S" Click="Save_Click" />
+                <MenuItem Header="Save project _as…" InputGestureText="Ctrl+Shift+S" Click="SaveAs_Click" />
+                <Separator />
+                <MenuItem Header="_Export animation" InputGestureText="Ctrl+E" Click="Export_Click" />
+                <MenuItem Header="_Batch export selected…" Click="Batch_Click" />
+                <Separator />
+                <MenuItem Header="E_xit" InputGestureText="Alt+F4" Click="Exit_Click" />
+            </MenuItem>
+            <MenuItem Header="_Edit">
+                <MenuItem Header="{Binding UndoLabel}" InputGestureText="Ctrl+Z" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}" />
+                <MenuItem Header="{Binding RedoLabel}" InputGestureText="Ctrl+Y" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}" />
+            </MenuItem>
+            <MenuItem Header="_Mapping">
+                <MenuItem Header="_Auto-map bones" Command="{Binding Mapping.AutoMapCommand}" />
+                <MenuItem Header="_Clear all" Command="{Binding Mapping.ClearAllCommand}" />
+                <Separator />
+                <MenuItem Header="_Load preset…" Click="LoadPreset_Click" />
+                <MenuItem Header="_Save preset…" Click="SavePreset_Click" />
+            </MenuItem>
+            <MenuItem Header="_View">
+                <MenuItem Header="Show _mesh" IsCheckable="True" IsChecked="{Binding ShowMesh}" />
+                <MenuItem Header="Show _textures" IsCheckable="True" IsChecked="{Binding ShowTextures}" />
+                <MenuItem Header="Show _skeleton" IsCheckable="True" IsChecked="{Binding ShowSkeleton}" />
+                <MenuItem Header="Show s_ource side by side" IsCheckable="True" IsChecked="{Binding ShowSource}" />
+                <MenuItem Header="Apply _root motion" IsCheckable="True" IsChecked="{Binding ApplyRootMotion}" />
+                <MenuItem Header="Mirror _X (FromSoftware → OpenGL)" IsCheckable="True" IsChecked="{Binding MirrorX}" />
+                <MenuItem Header="Show _grid" IsCheckable="True" IsChecked="{Binding ShowGrid}" />
+                <MenuItem Header="Camera f_ollows character" IsCheckable="True" IsChecked="{Binding FollowCamera}" />
+                <MenuItem Header="_Preview export options" IsCheckable="True" IsChecked="{Binding PreviewExportOptions}" />
+                <MenuItem Header="Pose _adjust panel" IsCheckable="True" IsChecked="{Binding ShowAdjustPanel}" />
+                <MenuItem Header="Rotation _gizmo" IsCheckable="True" IsChecked="{Binding ShowGizmo}" />
+                <MenuItem Header="Clear all pose adjustments" Command="{Binding ClearAllAdjustmentsCommand}" />
+                <Separator />
+                <MenuItem Header="_Frame character" InputGestureText="F" Click="Frame_Click" />
+            </MenuItem>
+            <MenuItem Header="_Settings">
+                <MenuItem Header="Set _Sekiro game folder…" Click="SekiroFolder_Click" />
+                <MenuItem Header="Open settings _folder" Click="OpenSettingsFolder_Click" />
+            </MenuItem>
+            <MenuItem Header="_Help">
+                <MenuItem Header="_Keyboard shortcuts" InputGestureText="F1" Click="Shortcuts_Click" />
+                <MenuItem Header="_About" Click="About_Click" />
+            </MenuItem>
+        </Menu>
+
+        <!-- ======================================================== toolbar -->
+        <Border DockPanel.Dock="Top" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,1" Padding="6,4">
+            <DockPanel>
+                <StackPanel Orientation="Horizontal">
+                    <Button Content="New" Click="New_Click" ToolTip="New project (Ctrl+N)" />
+                    <Button Content="Open…" Click="Open_Click" ToolTip="Open project (Ctrl+O)" />
+                    <Button Content="Save" Click="Save_Click" ToolTip="Save project (Ctrl+S)" />
+                    <Border Width="1" Background="{StaticResource BorderBrush}" Margin="6,2" />
+                    <Button Content="Auto-map" Command="{Binding Mapping.AutoMapCommand}" />
+                    <Button Content="Rebuild preview" Click="Rebuild_Click" ToolTip="The preview rebuilds automatically; this forces it." />
+                    <Button Content="↶ Undo" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}" ToolTip="{Binding UndoLabel}" Margin="12,0,0,0" Focusable="False" />
+                    <Button Content="↷ Redo" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}" ToolTip="{Binding RedoLabel}" Focusable="False" />
+                    <Border Width="1" Background="{StaticResource BorderBrush}" Margin="6,2" />
+                    <Button Content="Export" Style="{StaticResource AccentButton}" Click="Export_Click" ToolTip="Export (Ctrl+E)" Padding="14,3" />
+                </StackPanel>
+                <TextBlock Text="{Binding PreviewInfo}" Style="{StaticResource Dim}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="10,0,4,0" />
+            </DockPanel>
+        </Border>
+
+        <!-- ======================================================== status bar -->
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="6,3">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Right" Text="{Binding OodleStatus}" Style="{StaticResource Dim}" Margin="12,0,0,0" />
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Visibility="{Binding IsBusy, Converter={StaticResource BoolVis}}" Margin="0,0,10,0">
+                    <Path Width="12" Height="12" Stretch="None" Stroke="{StaticResource AccentBrush}" StrokeThickness="2" Data="M 6,1 A 5,5 0 1 1 1,6" RenderTransformOrigin="0.5,0.5" VerticalAlignment="Center">
+                        <Path.RenderTransform><RotateTransform x:Name="SpinnerRotation" /></Path.RenderTransform>
+                        <Path.Triggers>
+                            <EventTrigger RoutedEvent="Loaded">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)" From="0" To="360" Duration="0:0:0.8" RepeatBehavior="Forever" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                        </Path.Triggers>
+                    </Path>
+                    <TextBlock Text="{Binding BusyText}" Margin="6,0,0,0" Foreground="{StaticResource AccentBrush}" />
+                </StackPanel>
+                <TextBlock Text="{Binding StatusText}" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+        </Border>
+
+        <!-- ======================================================== main area -->
+        <Grid x:Name="MainGrid">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="LeftColumn" Width="320" MinWidth="220" />
+                <ColumnDefinition Width="4" />
+                <ColumnDefinition Width="*" MinWidth="300" />
+                <ColumnDefinition Width="4" />
+                <ColumnDefinition x:Name="RightColumn" Width="460" MinWidth="300" />
+            </Grid.ColumnDefinitions>
+
+            <!-- ==================================================== left column -->
+            <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Background="{StaticResource PanelBrush}">
+                <StackPanel>
+                    <!-- Source -->
+                    <Expander Header="Source character" IsExpanded="True" AllowDrop="True" Drop="Source_Drop">
+                        <StackPanel>
+                            <TextBlock Text="anibnd.dcx (preferred), chrbnd.dcx, folder of .hkx or skeleton.hkx" Style="{StaticResource Dim}" Margin="0,0,0,3" />
+                            <DockPanel Margin="0,0,0,3">
+                                <Button DockPanel.Dock="Right" Content="Folder…" Click="BrowseSourceFolder_Click" Margin="3,0,0,0" />
+                                <Button DockPanel.Dock="Right" Content="File…" Click="BrowseSourceFile_Click" Margin="3,0,0,0" />
+                                <TextBox Text="{Binding Source.Path, UpdateSourceTrigger=PropertyChanged}" ToolTip="{Binding Source.Path}" KeyDown="SourcePath_KeyDown" />
+                            </DockPanel>
+                            <DockPanel Margin="0,0,0,3">
+                                <TextBlock Text="Compendium" Style="{StaticResource Label}" />
+                                <Button DockPanel.Dock="Right" Content="…" Click="BrowseSourceCompendium_Click" Margin="3,0,0,0" />
+                                <TextBox Text="{Binding Source.CompendiumPath, UpdateSourceTrigger=PropertyChanged}" ToolTip="Optional .compendium override (loose vanilla files need cXXXX.compendium)" />
+                            </DockPanel>
+                            <DockPanel Margin="0,0,0,4">
+                                <Button DockPanel.Dock="Right" Content="Load source" Style="{StaticResource AccentButton}" Click="LoadSource_Click" Margin="0" />
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Source.Info}" Style="{StaticResource Dim}" />
+                                    <TextBlock Text="{Binding Source.ModelInfo}" Style="{StaticResource Dim}" />
+                                </StackPanel>
+                            </DockPanel>
+                            <DockPanel Margin="0,2,0,3">
+                                <TextBlock Text="Filter" Style="{StaticResource Label}" />
+                                <TextBlock DockPanel.Dock="Right" Style="{StaticResource Dim}" Margin="6,0,0,0" VerticalAlignment="Center"
+                                           Text="{Binding Source.FilteredAnimations.Count, StringFormat={}{0} anims}" />
+                                <TextBox x:Name="SourceFilterBox" Text="{Binding Source.Filter, UpdateSourceTrigger=PropertyChanged, Delay=120}" ToolTip="e.g. 3026 (Ctrl+F)" />
+                            </DockPanel>
+                            <ListBox x:Name="SourceAnimList" Height="230" SelectionMode="Extended"
+                                     ItemsSource="{Binding Source.FilteredAnimations}" SelectedItem="{Binding SelectedSourceAnimation}"
+                                     VirtualizingPanel.IsVirtualizing="True" FontFamily="Consolas" MouseDoubleClick="SourceAnimList_MouseDoubleClick"
+                                     ToolTip="Click: preview as single animation · Double-click / Add: append to the sequence · Ctrl/Shift: multi-select for batch export" />
+                            <WrapPanel Margin="0,4,0,0">
+                                <Button Content="Add to sequence" Command="{Binding AddToSequenceCommand}" CommandParameter="{Binding SelectedItems, ElementName=SourceAnimList}" />
+                                <Button Content="Batch export selected…" Click="Batch_Click" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Expander>
+
+                    <!-- Target -->
+                    <Expander Header="Target character" IsExpanded="True" AllowDrop="True" Drop="Target_Drop">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,3">
+                                <Button DockPanel.Dock="Right" Content="Folder…" Click="BrowseTargetFolder_Click" Margin="3,0,0,0" />
+                                <Button DockPanel.Dock="Right" Content="File…" Click="BrowseTargetFile_Click" Margin="3,0,0,0" />
+                                <TextBox Text="{Binding Target.Path, UpdateSourceTrigger=PropertyChanged}" ToolTip="{Binding Target.Path}" KeyDown="TargetPath_KeyDown" />
+                            </DockPanel>
+                            <DockPanel Margin="0,0,0,3">
+                                <TextBlock Text="Compendium" Style="{StaticResource Label}" />
+                                <Button DockPanel.Dock="Right" Content="…" Click="BrowseTargetCompendium_Click" Margin="3,0,0,0" />
+                                <TextBox Text="{Binding Target.CompendiumPath, UpdateSourceTrigger=PropertyChanged}" ToolTip="Optional .compendium override" />
+                            </DockPanel>
+                            <DockPanel Margin="0,0,0,4">
+                                <Button DockPanel.Dock="Right" Content="Load target" Style="{StaticResource AccentButton}" Click="LoadTarget_Click" Margin="0" />
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Target.Info}" Style="{StaticResource Dim}" />
+                                    <TextBlock Text="{Binding Target.ModelInfo}" Style="{StaticResource Dim}" />
+                                </StackPanel>
+                            </DockPanel>
+                            <Grid Margin="0,2,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition />
+                                    <RowDefinition />
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="Base animation" Style="{StaticResource Label}" />
+                                <ComboBox Grid.Column="1" IsEditable="True" IsTextSearchEnabled="True" ItemsSource="{Binding TargetAnimations}"
+                                          Text="{Binding BaseAnimation, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" MaxDropDownHeight="400"
+                                          ToolTip="Target animation used as export template; also provides poses for unmapped bones (weapons, wires…)" />
+                                <TextBlock Grid.Row="1" Text="Base pose" Style="{StaticResource Label}" Margin="0,3,6,0" />
+                                <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,3,0,0" ItemsSource="{x:Static vm:MainViewModel.BasePoseModes}" SelectedItem="{Binding BaseMode}"
+                                          ToolTip="How the base animation feeds unmapped bones" />
+                            </Grid>
+                        </StackPanel>
+                    </Expander>
+
+                    <!-- Sequence -->
+                    <Expander Header="Sequence (combo)" IsExpanded="True">
+                        <StackPanel>
+                            <TextBlock Text="{Binding SequenceInfo}" Style="{StaticResource Dim}" Margin="0,0,0,3" />
+                            <DataGrid x:Name="SequenceGrid" ItemsSource="{Binding Sequence}" SelectedItem="{Binding SelectedSequenceItem}" Height="150"
+                                      SelectionMode="Single" CanUserSortColumns="False" CanUserReorderColumns="False">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="#" Binding="{Binding Index}" IsReadOnly="True" Width="22" />
+                                    <DataGridTextColumn Header="Animation" Binding="{Binding Animation, UpdateSourceTrigger=LostFocus}" Width="*" FontFamily="Consolas" />
+                                    <DataGridTextColumn Header="Start" Binding="{Binding StartFrame, UpdateSourceTrigger=LostFocus}" Width="40" />
+                                    <DataGridTextColumn Header="End" Binding="{Binding EndFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" Width="40" />
+                                    <DataGridTextColumn Header="Blend" Binding="{Binding BlendFrames, UpdateSourceTrigger=LostFocus}" Width="40" />
+                                    <DataGridTextColumn Header="Wt" Binding="{Binding Weight, UpdateSourceTrigger=LostFocus}" Width="34" />
+                                    <DataGridCheckBoxColumn Header="Loop" Binding="{Binding IsLoop, UpdateSourceTrigger=PropertyChanged}" Width="36" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <WrapPanel Margin="0,4,0,0">
+                                <Button Content="Add" Command="{Binding AddToSequenceCommand}" CommandParameter="{Binding SelectedItems, ElementName=SourceAnimList}" ToolTip="Append the selected source animation(s)" />
+                                <Button Content="Remove" Command="{Binding RemoveSequenceItemCommand}" />
+                                <Button Content="▲" Command="{Binding MoveSequenceItemUpCommand}" ToolTip="Move up" />
+                                <Button Content="▼" Command="{Binding MoveSequenceItemDownCommand}" ToolTip="Move down" />
+                                <Button Content="Clear" Command="{Binding ClearSequenceCommand}" />
+                            </WrapPanel>
+                            <DockPanel Margin="0,5,0,0">
+                                <TextBlock Text="Blend curve" Style="{StaticResource Label}" />
+                                <ComboBox ItemsSource="{x:Static vm:MainViewModel.BlendCurves}" SelectedItem="{Binding BlendCurve}" />
+                            </DockPanel>
+                            <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Text="End blank = clip end. Blend = cross-fade frames into this entry (ignored for the first). Weight = final blend weight against the previous entry." />
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
+            </ScrollViewer>
+
+            <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch" ResizeBehavior="PreviousAndNext" />
+
+            <!-- ==================================================== centre: viewport + timeline -->
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" MinHeight="200" />
+                    <RowDefinition Height="4" />
+                    <RowDefinition x:Name="TimelineRow" Height="110" MinHeight="90" />
+                </Grid.RowDefinitions>
+
+                <Border x:Name="ViewportHost" Background="#1E1F22" Focusable="True" FocusVisualStyle="{x:Null}" ClipToBounds="True"
+                        MouseDown="Viewport_MouseDown" MouseUp="Viewport_MouseUp" MouseMove="Viewport_MouseMove" MouseWheel="Viewport_MouseWheel">
+                    <Grid>
+                        <glwpf:GLWpfControl x:Name="GlView" />
+                        <TextBlock x:Name="GlError" Visibility="Collapsed" Foreground="#FF7A72" TextWrapping="Wrap" Margin="20" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="6">
+                            <ToggleButton Style="{StaticResource ViewToggle}" Content="Mesh" IsChecked="{Binding ShowMesh}" ToolTip="Show skinned mesh" />
+                            <ToggleButton Style="{StaticResource ViewToggle}" Content="Textures" IsChecked="{Binding ShowTextures}" ToolTip="Albedo textures (from the game's texbnd / common_body.tpf); off = flat shading" />
+                            <ToggleButton Style="{StaticResource ViewToggle}" Content="Skeleton" IsChecked="{Binding ShowSkeleton}" ToolTip="Show skeleton overlay" />
+                            <ToggleButton Style="{StaticResource ViewToggle}" Content="Gizmo" IsChecked="{Binding ShowGizmo}" ToolTip="Rotation gizmo on the selected bone: drag a ring to rotate (Ctrl = 5° steps, Esc = cancel)" />
+                            <ToggleButton Style="{StaticResource ViewToggle}" Content="Source" IsChecked="{Binding ShowSource}" ToolTip="Show the source character side by side" />
+                            <ToggleButton Style="{StaticResource ViewToggle}" Content="Root motion" IsChecked="{Binding ApplyRootMotion}" ToolTip="Move the character by its root motion (off = in place)" />
+                            <ToggleButton Style="{StaticResource ViewToggle}" Content="Mirror X" IsChecked="{Binding MirrorX}" ToolTip="Display mirror: FromSoftware data is mirrored relative to OpenGL" />
+                            <ToggleButton Style="{StaticResource ViewToggle}" Content="Grid" IsChecked="{Binding ShowGrid}" />
+                            <ToggleButton Style="{StaticResource ViewToggle}" Content="Follow" IsChecked="{Binding FollowCamera}" ToolTip="Camera follows the target character's root motion" />
+                            <Button Content="Frame (F)" Click="Frame_Click" Background="#CC2B2D30" Focusable="False" Padding="7,2" />
+                        </StackPanel>
+                        <TextBlock VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="8,0,0,6" Style="{StaticResource Dim}" IsHitTestVisible="False"
+                                   Text="Click bone select · LMB drag orbit · MMB / Shift+LMB pan · wheel zoom · F frame" />
+                        <TextBlock VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,8,10,0" IsHitTestVisible="False" Foreground="#FFD54A"
+                                   Text="{Binding PickInfo}" />
+                        <!-- pose adjustment panel -->
+                        <Border VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,8,8" Padding="8,6" CornerRadius="3"
+                                Background="#E62B2D30" BorderBrush="#3C3F44" BorderThickness="1" Width="300"
+                                Visibility="{Binding ShowAdjustPanel, Converter={StaticResource BoolVis}}"
+                                MouseDown="AdjustPanel_MouseDown" MouseMove="AdjustPanel_MouseMove" MouseUp="AdjustPanel_MouseDown">
+                            <StackPanel>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="✕" Padding="5,0" Focusable="False" ToolTip="Hide (View ▸ Pose adjust panel)"
+                                            Click="HideAdjust_Click" />
+                                    <TextBlock FontWeight="SemiBold" Foreground="#E6E8EB" VerticalAlignment="Center"
+                                               Text="{Binding AdjustBone, StringFormat=Adjust: {0}, TargetNullValue=Adjust: (no bone selected)}" />
+                                </DockPanel>
+                                <StackPanel IsEnabled="{Binding CanAdjust}">
+                                    <StackPanel Orientation="Horizontal" Margin="0,5,0,3">
+                                        <RadioButton Content="Absolute" GroupName="AdjMode" Focusable="False" Margin="0,0,10,0"
+                                                     IsChecked="{Binding AdjustMode, Converter={StaticResource EnumIs}, ConverterParameter=Absolute}"
+                                                     ToolTip="Applies to every frame of the animation" />
+                                        <RadioButton Content="Current frame" GroupName="AdjMode" Focusable="False"
+                                                     IsChecked="{Binding AdjustMode, Converter={StaticResource EnumIs}, ConverterParameter=CurrentFrame}"
+                                                     ToolTip="Applies only to the frame under the playhead (orange diamonds on the timeline)" />
+                                        <ComboBox Width="70" Margin="10,0,0,0" ItemsSource="{x:Static vm:MainViewModel.AdjustSpaces}" SelectedItem="{Binding AdjustSpace}"
+                                                  ToolTip="Local: around the bone's own axes. World: around the model axes (X right, Y up, Z forward)." />
+                                    </StackPanel>
+                                    <Grid Margin="0,2,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="16" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="52" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition /><RowDefinition /><RowDefinition />
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="X" Foreground="#FF6B6B" VerticalAlignment="Center" />
+                                        <Slider Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="0.5" LargeChange="5" Value="{Binding AdjustX}" VerticalAlignment="Center" Margin="2,2" Focusable="False" />
+                                        <TextBox Grid.Column="2" Text="{Binding AdjustX, StringFormat=0.0, UpdateSourceTrigger=LostFocus}" />
+                                        <TextBlock Grid.Row="1" Text="Y" Foreground="#7BD88F" VerticalAlignment="Center" />
+                                        <Slider Grid.Row="1" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="0.5" LargeChange="5" Value="{Binding AdjustY}" VerticalAlignment="Center" Margin="2,2" Focusable="False" />
+                                        <TextBox Grid.Row="1" Grid.Column="2" Text="{Binding AdjustY, StringFormat=0.0, UpdateSourceTrigger=LostFocus}" />
+                                        <TextBlock Grid.Row="2" Text="Z" Foreground="#6FA8FF" VerticalAlignment="Center" />
+                                        <Slider Grid.Row="2" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="0.5" LargeChange="5" Value="{Binding AdjustZ}" VerticalAlignment="Center" Margin="2,2" Focusable="False" />
+                                        <TextBox Grid.Row="2" Grid.Column="2" Text="{Binding AdjustZ, StringFormat=0.0, UpdateSourceTrigger=LostFocus}" />
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                        <Button Content="Reset" Command="{Binding ResetAdjustmentCommand}" Focusable="False" ToolTip="Reset this bone for the current mode (all frames / this frame)" />
+                                        <Button Content="Clear bone" Command="{Binding ClearBoneAdjustmentsCommand}" Focusable="False" Margin="4,0,0,0" ToolTip="Remove every adjustment of this bone" />
+                                        <Button Content="Frame → absolute" Command="{Binding BakeFrameToAbsoluteCommand}" Focusable="False" Margin="4,0,0,0"
+                                                ToolTip="Merge this frame's tweak into the all-frames tweak" />
+                                    </StackPanel>
+                                </StackPanel>
+                                <TextBlock Text="{Binding AdjustInfo}" Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,5,0,0" FontSize="11" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <GridSplitter Grid.Row="1" Height="4" HorizontalAlignment="Stretch" ResizeBehavior="PreviousAndNext" />
+
+                <!-- timeline -->
+                <Border Grid.Row="2" Background="{StaticResource PanelBrush}" Padding="6,4">
+                    <DockPanel>
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                                <CheckBox Content="Preview export" IsChecked="{Binding PreviewExportOptions}" Focusable="False"
+                                          ToolTip="On: play the processed export clip (range, fps, root motion, origin) within the export range. Off: raw retargeted clip." />
+                                <Button Content="Set start" Command="{Binding SetStartToCurrentCommand}" ToolTip="Export start frame = current frame" Focusable="False" />
+                                <Button Content="Set end" Command="{Binding SetEndToCurrentCommand}" ToolTip="Export end frame = current frame" Focusable="False" />
+                                <Button Content="Clear range" Command="{Binding ClearRangeCommand}" Focusable="False" Margin="0" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Style="{StaticResource IconButton}" Content="&#xE892;" Command="{Binding GoToStartCommand}" ToolTip="Go to start (Home)" Focusable="False" />
+                                <Button Style="{StaticResource IconButton}" Content="&#xE76B;" Command="{Binding StepBackCommand}" ToolTip="Previous frame (Left)" Focusable="False" />
+                                <Button x:Name="PlayButton" Style="{StaticResource IconButton}" Command="{Binding TogglePlayCommand}" ToolTip="Play / pause (Space)" Focusable="False" MinWidth="34">
+                                    <Button.Content>
+                                        <TextBlock>
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Text" Value="&#xE768;" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                            <Setter Property="Text" Value="&#xE769;" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Button.Content>
+                                </Button>
+                                <Button Style="{StaticResource IconButton}" Content="&#xE76C;" Command="{Binding StepForwardCommand}" ToolTip="Next frame (Right)" Focusable="False" />
+                                <Button Style="{StaticResource IconButton}" Content="&#xE893;" Command="{Binding GoToEndCommand}" ToolTip="Go to end (End)" Focusable="False" />
+                                <ToggleButton Content="Loop" IsChecked="{Binding Loop}" Focusable="False" Margin="6,0,4,0" />
+                                <ComboBox ItemsSource="{x:Static vm:MainViewModel.Speeds}" SelectedItem="{Binding Speed}" Width="64" ItemStringFormat="{}{0}x" Focusable="False" ToolTip="Playback speed" />
+                                <TextBlock Text="{Binding FrameLabel}" VerticalAlignment="Center" Margin="10,0,0,0" FontFamily="Consolas" />
+                                <TextBlock Text="{Binding TimeLabel}" VerticalAlignment="Center" Margin="10,0,0,0" Style="{StaticResource Dim}" />
+                            </StackPanel>
+
+                        </DockPanel>
+                        <Slider DockPanel.Dock="Bottom" Minimum="0" Maximum="{Binding MaxFrame}" Value="{Binding CurrentFrame}" SmallChange="1" LargeChange="10"
+                                IsSnapToTickEnabled="False" Focusable="False" Margin="4,3,4,0" PreviewMouseDown="Scrub_Started" />
+                        <ctl:TimelineView x:Name="Timeline" FrameCount="{Binding FrameCount}" CurrentFrame="{Binding CurrentFrame}" Fps="{Binding Fps}"
+                                          RangeStart="{Binding ExportStartFrame}" RangeEnd="{Binding ExportEndFrame}" Segments="{Binding Segments}" Keys="{Binding AdjustKeyFrames}"
+                                          ToolTip="Click/drag to scrub · drag the blue markers to set the export range" />
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <GridSplitter Grid.Column="3" Width="4" HorizontalAlignment="Stretch" ResizeBehavior="PreviousAndNext" />
+
+            <!-- ==================================================== right column -->
+            <TabControl x:Name="RightTabs" Grid.Column="4">
+                <!-- ================================================ bone mapping -->
+                <TabItem Header="Bone Mapping">
+                    <DockPanel Margin="6">
+                        <StackPanel DockPanel.Dock="Top">
+                            <WrapPanel Margin="0,0,0,4">
+                                <Button Content="Auto-map" Command="{Binding Mapping.AutoMapCommand}" ToolTip="Rebuild the whole map by bone names (discards manual edits)" />
+                                <Button Content="Clear all" Command="{Binding Mapping.ClearAllCommand}" />
+                                <Button Content="Load preset…" Click="LoadPreset_Click" />
+                                <Button Content="Save preset…" Click="SavePreset_Click" />
+                            </WrapPanel>
+                            <DockPanel Margin="0,0,0,4">
+                                <CheckBox DockPanel.Dock="Right" Content="Unmapped only" IsChecked="{Binding Mapping.ShowUnmappedOnly}" Margin="8,0,0,0" />
+                                <TextBlock Text="Search" Style="{StaticResource Label}" />
+                                <TextBox Text="{Binding Mapping.Search, UpdateSourceTrigger=PropertyChanged, Delay=150}" />
+                            </DockPanel>
+                            <WrapPanel Margin="0,0,0,4">
+                                <TextBlock Text="Selected rows:" Style="{StaticResource Label}" />
+                                <ComboBox ItemsSource="{x:Static vm:BoneMappingViewModel.RotationModes}" SelectedItem="{Binding Mapping.BulkRotation}" Width="90" Margin="0,0,3,0" />
+                                <Button Content="Set rotation" Command="{Binding Mapping.SetRotationForSelectedCommand}" CommandParameter="{Binding SelectedItems, ElementName=BoneGrid}"
+                                        ToolTip="e.g. set helper bones (twist, knee, skirt…) to Base" />
+                                <ComboBox ItemsSource="{x:Static vm:BoneMappingViewModel.TranslationModes}" SelectedItem="{Binding Mapping.BulkTranslation}" Width="96" Margin="0,3,3,0" />
+                                <Button Content="Set translation" Command="{Binding Mapping.SetTranslationForSelectedCommand}" CommandParameter="{Binding SelectedItems, ElementName=BoneGrid}" Margin="0,3,4,0" />
+                                <Button Content="Unmap" Command="{Binding Mapping.UnmapSelectedCommand}" CommandParameter="{Binding SelectedItems, ElementName=BoneGrid}" Margin="0,3,4,0" />
+                            </WrapPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <TextBlock Text="{Binding Mapping.Summary}" Style="{StaticResource Dim}" />
+                            </StackPanel>
+                            <WrapPanel Margin="0,0,0,4">
+                                <Ellipse Width="8" Height="8" Fill="{StaticResource MatchExactBrush}" Margin="0,0,3,0" /><TextBlock Text="exact" Style="{StaticResource Dim}" Margin="0,0,8,0" />
+                                <Ellipse Width="8" Height="8" Fill="{StaticResource MatchCloseBrush}" Margin="0,0,3,0" /><TextBlock Text="case/normalized" Style="{StaticResource Dim}" Margin="0,0,8,0" />
+                                <Ellipse Width="8" Height="8" Fill="{StaticResource MatchFuzzyBrush}" Margin="0,0,3,0" /><TextBlock Text="fuzzy" Style="{StaticResource Dim}" Margin="0,0,8,0" />
+                                <Ellipse Width="8" Height="8" Fill="{StaticResource MatchManualBrush}" Margin="0,0,3,0" /><TextBlock Text="manual" Style="{StaticResource Dim}" Margin="0,0,8,0" />
+                                <Ellipse Width="8" Height="8" Fill="{StaticResource MatchNoneBrush}" Margin="0,0,3,0" /><TextBlock Text="unmapped" Style="{StaticResource Dim}" />
+                            </WrapPanel>
+                        </StackPanel>
+                        <DataGrid x:Name="BoneGrid" ItemsSource="{Binding Mapping.RowsView}" SelectedItem="{Binding Mapping.SelectedRow}"
+                                  SelectionMode="Extended" SelectionUnit="FullRow" CanUserSortColumns="False" FrozenColumnCount="1"
+                                  PreviewKeyDown="BoneGrid_PreviewKeyDown">
+                            <DataGrid.Columns>
+                                <DataGridTemplateColumn Header="Target bone" Width="135" IsReadOnly="True">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding TargetBone}" Margin="{Binding Indent}" TextTrimming="CharacterEllipsis" ToolTip="{Binding TargetBone}" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTemplateColumn Header="Source bone" Width="125" SortMemberPath="SourceBone">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock x:Name="t" Text="{Binding SourceBone}" TextTrimming="CharacterEllipsis" ToolTip="Double-click or F2 to edit (type to search)" />
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding MatchCategory}" Value="Unmapped">
+                                                    <Setter TargetName="t" Property="Foreground" Value="#7D8088" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                    <DataGridTemplateColumn.CellEditingTemplate>
+                                        <DataTemplate>
+                                            <ComboBox IsEditable="True" IsTextSearchEnabled="True" StaysOpenOnEdit="True" MaxDropDownHeight="360"
+                                                      ItemsSource="{Binding DataContext.Mapping.SourceChoices, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                                      Text="{Binding SourceBone, UpdateSourceTrigger=LostFocus}" Loaded="SourceCombo_Loaded" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellEditingTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridComboBoxColumn Header="Rotation" Width="80" ItemsSource="{x:Static vm:BoneMappingViewModel.RotationModes}" SelectedItemBinding="{Binding Rotation, UpdateSourceTrigger=PropertyChanged}" />
+                                <DataGridComboBoxColumn Header="Translation" Width="98" ItemsSource="{x:Static vm:BoneMappingViewModel.TranslationModes}" SelectedItemBinding="{Binding Translation, UpdateSourceTrigger=PropertyChanged}" />
+                                <DataGridTemplateColumn Header="Match" Width="*" MinWidth="70" IsReadOnly="True">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Ellipse x:Name="dot" Width="8" Height="8" Margin="0,0,4,0" Fill="{StaticResource MatchManualBrush}" />
+                                                <TextBlock x:Name="txt" Text="{Binding MatchText}" Foreground="{StaticResource DimTextBrush}" />
+                                            </StackPanel>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding MatchCategory}" Value="Exact">
+                                                    <Setter TargetName="dot" Property="Fill" Value="{StaticResource MatchExactBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding MatchCategory}" Value="Close">
+                                                    <Setter TargetName="dot" Property="Fill" Value="{StaticResource MatchCloseBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding MatchCategory}" Value="Fuzzy">
+                                                    <Setter TargetName="dot" Property="Fill" Value="{StaticResource MatchFuzzyBrush}" />
+                                                    <Setter TargetName="txt" Property="Foreground" Value="{StaticResource MatchFuzzyBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding MatchCategory}" Value="Unmapped">
+                                                    <Setter TargetName="dot" Property="Fill" Value="{StaticResource MatchNoneBrush}" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </DockPanel>
+                </TabItem>
+
+                <!-- ================================================ retarget -->
+                <TabItem Header="Retarget">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel Margin="10,6">
+                            <TextBlock Text="Height scale" Style="{StaticResource Header}" />
+                            <StackPanel Orientation="Horizontal">
+                                <CheckBox Content="Auto" IsChecked="{Binding HeightScaleAuto}" ToolTip="Target hip height / source hip height" />
+                                <TextBox Width="80" Text="{Binding HeightScale, UpdateSourceTrigger=LostFocus, StringFormat=0.####}" IsEnabled="{Binding HeightScaleAuto, Converter={StaticResource InverseBool}}" />
+                                <TextBlock Text="{Binding AutoHeightScale, StringFormat=auto \= {0:0.####}}" Style="{StaticResource Dim}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                            </StackPanel>
+                            <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,3,0,0"
+                                       Text="Scales translations of bones using SourceScaled / SourceDelta (the root chain: Master and its direct children)." />
+
+                            <TextBlock Text="Options" Style="{StaticResource Header}" Margin="0,12,0,3" />
+                            <CheckBox Content="Copy scale from source bones" IsChecked="{Binding CopyScale}"
+                                      ToolTip="Off (recommended): bone scale comes from the target's base animation, so weapons the game hides with scale 0.001 (yari, katana storage, gun…) stay hidden. Bones hidden in the base animation are never un-hidden, even when this is on." />
+                            <CheckBox Content="Pass through when both characters share the same skeleton" IsChecked="{Binding PassThroughSameSkeleton}" />
+                            <TextBlock Text="{Binding SameSkeletonInfo}" Style="{StaticResource Dim}" Margin="0,2,0,0" />
+
+                            <TextBlock Text="Base animation (target)" Style="{StaticResource Header}" Margin="0,12,0,3" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition />
+                                    <RowDefinition />
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="Animation" Style="{StaticResource Label}" />
+                                <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding TargetAnimations}" Text="{Binding BaseAnimation, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" MaxDropDownHeight="400" />
+                                <TextBlock Grid.Row="1" Text="Base pose" Style="{StaticResource Label}" Margin="0,3,6,0" />
+                                <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,3,0,0" ItemsSource="{x:Static vm:MainViewModel.BasePoseModes}" SelectedItem="{Binding BaseMode}" />
+                            </Grid>
+                            <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0">
+                                <Run Text="FirstFrame: hold the base animation's first frame · FollowTime: play it alongside · Loop: play and loop it · ReferencePose: ignore it." />
+                            </TextBlock>
+
+                            <TextBlock Text="Sequence blending" Style="{StaticResource Header}" Margin="0,12,0,3" />
+                            <DockPanel>
+                                <TextBlock Text="Blend curve" Style="{StaticResource Label}" Width="90" />
+                                <ComboBox ItemsSource="{x:Static vm:MainViewModel.BlendCurves}" SelectedItem="{Binding BlendCurve}" />
+                            </DockPanel>
+
+                            <TextBlock Text="Rules" Style="{StaticResource Header}" Margin="0,12,0,3" />
+                            <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap"
+                                       Text="Rotation Local copies parent-local rotations (FromSoftware skeletons share bone axes); World is chosen automatically when the mapped parents differ. Translation Target keeps the target's bone lengths. Unmapped bones (weapons, wires, storage…) come from the base animation. Set helper bones to Base to keep them from the base animation instead of transferring them." />
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- ================================================ export -->
+                <TabItem Header="Export">
+                    <DockPanel>
+                        <Border DockPanel.Dock="Bottom" Height="150" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+                            <ListBox x:Name="ExportLog" ItemsSource="{Binding Log}" ItemTemplate="{StaticResource LogItemTemplate}" BorderThickness="0"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+                        </Border>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="10,6">
+                                <TextBlock Text="Frame range" Style="{StaticResource Header}" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Start" Style="{StaticResource Label}" />
+                                    <TextBox Width="56" Text="{Binding ExportStartFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" ToolTip="Blank = 0" />
+                                    <TextBlock Text="End" Style="{StaticResource Label}" Margin="10,0,6,0" />
+                                    <TextBox Width="56" Text="{Binding ExportEndFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" ToolTip="Blank = last frame" />
+                                    <Button Content="Start = current" Command="{Binding SetStartToCurrentCommand}" Margin="8,0,4,0" />
+                                    <Button Content="End = current" Command="{Binding SetEndToCurrentCommand}" />
+                                    <Button Content="Clear" Command="{Binding ClearRangeCommand}" />
+                                </StackPanel>
+
+                                <TextBlock Text="Frame rate" Style="{StaticResource Header}" Margin="0,10,0,3" />
+                                <StackPanel Orientation="Horizontal">
+                                    <ComboBox Width="90" ItemsSource="{x:Static vm:MainViewModel.FpsModes}" SelectedItem="{Binding FpsMode}" />
+                                    <TextBox Width="60" Margin="6,0,0,0" Text="{Binding CustomFps, UpdateSourceTrigger=LostFocus}" Visibility="{Binding IsCustomFps, Converter={StaticResource BoolVis}}" />
+                                    <TextBlock Text="fps" Style="{StaticResource Label}" Margin="6,0,0,0" Visibility="{Binding IsCustomFps, Converter={StaticResource BoolVis}}" />
+                                </StackPanel>
+
+                                <TextBlock Text="Initial position" Style="{StaticResource Header}" Margin="0,10,0,3" />
+                                <StackPanel Orientation="Horizontal">
+                                    <CheckBox Content="Move to origin" IsChecked="{Binding MoveToOrigin}" />
+                                    <TextBlock Text="Bone" Style="{StaticResource Label}" />
+                                    <ComboBox Width="130" IsEditable="True" ItemsSource="{Binding TargetBoneNames}" Text="{Binding OriginBone, UpdateSourceTrigger=PropertyChanged}" MaxDropDownHeight="360" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                    <TextBlock Text="Axes" Style="{StaticResource Label}" />
+                                    <CheckBox Content="X" IsChecked="{Binding OriginX}" />
+                                    <CheckBox Content="Y" IsChecked="{Binding OriginY}" />
+                                    <CheckBox Content="Z" IsChecked="{Binding OriginZ}" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                    <TextBlock Text="Offset X" Style="{StaticResource Label}" />
+                                    <TextBox Width="54" Text="{Binding OffsetX, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBlock Text="Y" Style="{StaticResource Label}" Margin="6,0,6,0" />
+                                    <TextBox Width="54" Text="{Binding OffsetY, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBlock Text="Z" Style="{StaticResource Label}" Margin="6,0,6,0" />
+                                    <TextBox Width="54" Text="{Binding OffsetZ, UpdateSourceTrigger=LostFocus}" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                    <TextBlock Text="Yaw offset (°)" Style="{StaticResource Label}" />
+                                    <TextBox Width="60" Text="{Binding YawOffsetDegrees, UpdateSourceTrigger=LostFocus}" />
+                                </StackPanel>
+
+                                <TextBlock Text="Root motion" Style="{StaticResource Header}" Margin="0,10,0,3" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Mode" Style="{StaticResource Label}" />
+                                    <ComboBox Width="140" ItemsSource="{x:Static vm:MainViewModel.RootMotionModes}" SelectedItem="{Binding RootMotionMode}" />
+                                    <TextBlock Text="Bone" Style="{StaticResource Label}" Margin="8,0,6,0" />
+                                    <ComboBox Width="120" IsEditable="True" ItemsSource="{Binding TargetBoneNames}" Text="{Binding RootMotionBone, UpdateSourceTrigger=PropertyChanged}" MaxDropDownHeight="360"
+                                              ToolTip="Bone for ExtractFromBone" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                    <TextBlock Text="Channels" Style="{StaticResource Label}" />
+                                    <CheckBox Content="X" IsChecked="{Binding RootMotionX}" />
+                                    <CheckBox Content="Y" IsChecked="{Binding RootMotionY}" />
+                                    <CheckBox Content="Z" IsChecked="{Binding RootMotionZ}" />
+                                    <CheckBox Content="Yaw" IsChecked="{Binding RootMotionYaw}" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                    <TextBlock Text="Scale X" Style="{StaticResource Label}" />
+                                    <TextBox Width="54" Text="{Binding RootMotionScaleX, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBlock Text="Y" Style="{StaticResource Label}" Margin="6,0,6,0" />
+                                    <TextBox Width="54" Text="{Binding RootMotionScaleY, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBlock Text="Z" Style="{StaticResource Label}" Margin="6,0,6,0" />
+                                    <TextBox Width="54" Text="{Binding RootMotionScaleZ, UpdateSourceTrigger=LostFocus}" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                    <CheckBox Content="Follow rotation from" IsChecked="{Binding FollowRotation}" VerticalAlignment="Center"
+                                              ToolTip="Moves the character's turning (yaw of this bone, usually Master) into the root motion yaw and counter-rotates the pose. The animation looks the same, but the root motion now turns, so the camera in DS Anim Studio / Souls AI Studio rotates with the character. In game the character's facing changes by the final yaw." />
+                                    <ComboBox Width="110" IsEditable="True" ItemsSource="{Binding TargetBoneNames}" Text="{Binding FollowRotationBone, UpdateSourceTrigger=PropertyChanged}" MaxDropDownHeight="360"
+                                              IsEnabled="{Binding FollowRotation}" Margin="4,0,0,0" />
+                                </StackPanel>
+                                <CheckBox Content="Rebase to 0 at start (Havok expects this)" IsChecked="{Binding RebaseRootMotion}" Margin="0,4,0,0" />
+
+                                <TextBlock Text="Output" Style="{StaticResource Header}" Margin="0,12,0,3" />
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="…" Click="BrowseOutput_Click" Margin="3,0,0,0" />
+                                    <TextBox Text="{Binding OutputPath, UpdateSourceTrigger=PropertyChanged}" ToolTip="Output .hkx (default name = source animation name)" />
+                                </DockPanel>
+                                <Button Content="Export" Style="{StaticResource AccentButton}" Click="Export_Click" Margin="0,8,0,0" Padding="10,8" FontSize="14" />
+                                <DockPanel Margin="0,8,0,0">
+                                    <Button DockPanel.Dock="Left" Content="Batch export selected source animations…" Click="Batch_Click" />
+                                    <CheckBox Content="Ignore frame range" IsChecked="{Binding BatchIgnoreRange}" Margin="6,0,0,0"
+                                              ToolTip="Batch: export each animation whole (the start/end frames are specific to the current clip)" />
+                                </DockPanel>
+                                <Button Content="Reset export options" Command="{Binding ResetExportOptionsCommand}" HorizontalAlignment="Left" Margin="0,8,0,0" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </DockPanel>
+                </TabItem>
+
+                <!-- ================================================ log -->
+                <TabItem Header="Log">
+                    <DockPanel Margin="6">
+                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
+                            <Button Content="Clear" Command="{Binding ClearLogCommand}" />
+                            <Button Content="Copy all" Click="CopyLog_Click" />
+                        </StackPanel>
+                        <ListBox x:Name="FullLog" ItemsSource="{Binding Log}" ItemTemplate="{StaticResource LogItemTemplate}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+                    </DockPanel>
+                </TabItem>
+            </TabControl>
+        </Grid>
+    </DockPanel>
+</Window>

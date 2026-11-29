@@ -1,0 +1,1 @@
+src\AutoRetargetter.App\bin\Debug\net9.0-windows\AutoRetargetter.App.exe

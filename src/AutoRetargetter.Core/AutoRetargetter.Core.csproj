@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Core library: Havok 2016 (Sekiro) tagfile IO, skeletons, bone mapping, retargeting,
+    sequencing and export. The Havoc tagfile library from SoulsAssetPipeline (GPL-3.0) is
+    compiled in from external\, with its binary writer replaced by the patched copy in
+    HavocPatched\ (taken from AnimationMirror2016).
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>AutoRetargetter.Core</RootNamespace>
+    <HavocDir>$(MSBuildThisFileDirectory)..\..\external\SoulsAssetPipeline\Havoc</HavocDir>
+    <NoWarn>$(NoWarn);CS0168;CS0219;CS0162;CS8632;CS0414;CS0649;SYSLIB0011;CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(HavocDir)\**\*.cs"
+             Exclude="$(HavocDir)\obj\**;$(HavocDir)\bin\**;$(HavocDir)\IO\Tagfile\Binary\HkBinaryTagfileWriter.cs"
+             Link="Havoc\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\external\SoulsAssetPipeline\SoulsFormats\SoulsFormats.csproj" />
+  </ItemGroup>
+
+</Project>
