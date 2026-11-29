@@ -300,6 +300,9 @@ public sealed partial class MainViewModel
     private void RefreshFinalOnly() => RefreshAdjustments();
 
     /// <summary>Re-applies the pose adjustments and export processing on the cached retargeted clip (no re-retarget).</summary>
+    /// <summary>True while pose adjustments are being re-applied in the background (self-test waits on it).</summary>
+    internal bool IsRefreshingAdjustments => mAdjustBusy || mAdjustPending;
+
     private async void RefreshAdjustments()
     {
         mAdjustPending = true;

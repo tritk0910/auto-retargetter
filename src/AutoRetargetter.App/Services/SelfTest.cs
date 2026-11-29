@@ -307,6 +307,9 @@ public static class SelfTest
         Step("rotation gizmo");
         foreach (var space in new[] { AdjustSpace.Local, AdjustSpace.World })
         {
+            // The previous step's undo/cancel re-applies adjustments in the background: wait for it, or the
+            // gizmo is placed on the old pose.
+            for (int i = 0; i < 250 && vm.IsRefreshingAdjustments; i++) await Task.Delay(20);
             vm.ClearUndo();
             vm.CurrentFrame = 60;
             int bone = vm.Project.Target.Skeleton.IndexOf("R_UpperArm");
@@ -337,7 +340,8 @@ public static class SelfTest
             vm.UpdateGizmo(15 * MathF.PI / 180);
             vm.UpdateGizmo(30 * MathF.PI / 180);
             vm.EndGizmo();
-            for (int i = 0; i < 200 && vm.RetargetedClip == before; i++) await Task.Delay(20);
+            // Wait for the last refresh (30°), not only the first one that lands (15°).
+            for (int i = 0; i < 250 && (vm.RetargetedClip == before || vm.IsRefreshingAdjustments); i++) await Task.Delay(20);
             var (r1, _) = vm.RetargetedClip.Skeleton.ToModelSpaceRT(vm.RetargetedClip.Frames[60]);
             var delta = Quaternion.Normalize(r1[bone] * Quaternion.Inverse(r0[bone]));
             if (delta.W < 0) delta = -delta;
