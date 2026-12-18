@@ -68,6 +68,15 @@ Retargeting already keeps the turn (Master rotation copied, root motion cloned).
   `parts\common_body.tpf.dcx` (FC_A_0000_*). Uploaded compressed (BC1/BC7) to the GPU (`TextureLibrary`).
 * `a000_003026` etc.: `aXXX_YYYYYY` naming; anibnd IDs `1000000000 + YYYYYY` for a000.
 
+### Mixed sequences (`SequenceItem.FromTarget`)
+A sequence item can be an animation of the TARGET character, played as is. When the sequence has one,
+`BuildRetargetedRaw` puts every item on the target skeleton first (source items retargeted whole, target items
+unchanged) and bakes the combo there; without one it bakes on the source skeleton and retargets once, as
+before. `BuildSourceClip` gives target items a stand-in on the source skeleton (the nearest source item's
+pose, held) so the source preview stays frame-aligned. `Sequencer.Layout` / `RetargetProject.SequenceLayout`
+give each item's output frames and clip frames with the same timing as `Sequencer.Build`; the timeline
+draws one layer per item from it (trim edges, Alt = slip; the frame scale is frozen during a drag).
+
 ### Pose adjustments (`PoseAdjuster`, `RetargetProject.Adjustments`)
 Manual rotation tweaks on the retargeted clip, saved in the .arproj and applied by `BuildRetargeted`
 (so preview and export use them; `BuildRetargetedRaw` is the clip without them). Each tweak: bone, Euler
@@ -82,7 +91,7 @@ clicking the same spot cycles; `[` / `]` = parent / first child.
 ### Undo / gizmo (app)
 `MainViewModel.Undo.cs`: snapshot undo (JSON of Adjustments, BoneMap, Export, Retarget) recorded before each
 edit; same-key edits within 1.2 s and gestures (gizmo drag, bulk mapping edits) are one step; cleared on
-new/open project. Sequence edits and character loading are not undoable.
+new/open project. Sequence edits are undoable too; character loading is not.
 `RotateGizmo`: three rings (Local = bone axes, World = model axes carried through export yaw) + sphere
 outline, 85 px on screen. Dragging along the grabbed ring's screen tangent: one ring radius ≈ 1 rad
 (Ctrl = 5° steps, Esc = cancel). The rotation is composed into the adjustment being edited (absolute or

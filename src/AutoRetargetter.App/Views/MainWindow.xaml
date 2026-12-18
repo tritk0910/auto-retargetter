@@ -237,13 +237,27 @@
                             <TextBlock Text="{Binding SequenceInfo}" Style="{StaticResource Dim}" Margin="0,0,0,3" />
                             <DataGrid x:Name="SequenceGrid" ItemsSource="{Binding Sequence}" SelectedItem="{Binding SelectedSequenceItem}" Height="150"
                                       SelectionMode="Single" CanUserSortColumns="False" CanUserReorderColumns="False">
+                                <DataGrid.Resources>
+                                    <Style x:Key="ScrubCell" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                        <Setter Property="Background" Value="Transparent" />
+                                        <Setter Property="BorderBrush" Value="Transparent" />
+                                        <Setter Property="Padding" Value="1,0" />
+                                        <Setter Property="Foreground" Value="#FF8EC5FF" />
+                                    </Style>
+                                </DataGrid.Resources>
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="#" Binding="{Binding Index}" IsReadOnly="True" Width="22" />
+                                    <DataGridTemplateColumn Header="From" Width="62">
+                                        <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                                            <ComboBox ItemsSource="{x:Static vm:SequenceItemViewModel.Sides}" SelectedItem="{Binding Side, UpdateSourceTrigger=PropertyChanged}" MinHeight="18" Padding="3,0,16,0"
+                                                      ToolTip="Source = retargeted source animation · Target = the target character's own animation (played as is)" />
+                                        </DataTemplate></DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                     <DataGridTextColumn Header="Animation" Binding="{Binding Animation, UpdateSourceTrigger=LostFocus}" Width="*" FontFamily="Consolas" />
-                                    <DataGridTextColumn Header="Start" Binding="{Binding StartFrame, UpdateSourceTrigger=LostFocus}" Width="40" />
-                                    <DataGridTextColumn Header="End" Binding="{Binding EndFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" Width="40" />
-                                    <DataGridTextColumn Header="Blend" Binding="{Binding BlendFrames, UpdateSourceTrigger=LostFocus}" Width="40" />
-                                    <DataGridTextColumn Header="Wt" Binding="{Binding Weight, UpdateSourceTrigger=LostFocus}" Width="34" />
+                                    <DataGridTemplateColumn Header="Start" Width="42"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding StartFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="End" Width="42"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding EndFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="Blend" Width="40"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding BlendFrames, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="Wt" Width="36"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="0.05" ctl:NumberScrub.Minimum="0" ctl:NumberScrub.Maximum="1" Text="{Binding Weight, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                     <DataGridCheckBoxColumn Header="Loop" Binding="{Binding IsLoop, UpdateSourceTrigger=PropertyChanged}" Width="36" />
                                 </DataGrid.Columns>
                             </DataGrid>
@@ -254,12 +268,18 @@
                                 <Button Content="▼" Command="{Binding MoveSequenceItemDownCommand}" ToolTip="Move down" />
                                 <Button Content="Clear" Command="{Binding ClearSequenceCommand}" />
                             </WrapPanel>
+                            <DockPanel Margin="0,4,0,0">
+                                <Button DockPanel.Dock="Right" Content="Add target anim" Command="{Binding AddTargetToSequenceCommand}" Margin="4,0,0,0"
+                                        ToolTip="Append an animation of the TARGET character, played as is (not retargeted), e.g. to mix Isshin's own moves into a retargeted combo" />
+                                <ComboBox IsEditable="True" IsTextSearchEnabled="True" ItemsSource="{Binding TargetAnimations}" FontFamily="Consolas" MaxDropDownHeight="360"
+                                          Text="{Binding TargetAnimationToAdd, UpdateSourceTrigger=PropertyChanged}" ToolTip="Target animation to add" />
+                            </DockPanel>
                             <DockPanel Margin="0,5,0,0">
                                 <TextBlock Text="Blend curve" Style="{StaticResource Label}" />
                                 <ComboBox ItemsSource="{x:Static vm:MainViewModel.BlendCurves}" SelectedItem="{Binding BlendCurve}" />
                             </DockPanel>
                             <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                       Text="End blank = clip end. Blend = cross-fade frames into this entry (ignored for the first). Weight = final blend weight against the previous entry." />
+                                       Text="From: Source = retargeted, Target = the target's own animation (not retargeted). Start/End = frames of that animation; drag a number left/right to change it, or drag the layer edges on the timeline. Blend = cross-fade frames into this entry (ignored for the first). Weight = final blend weight against the previous entry." />
                         </StackPanel>
                     </Expander>
                 </StackPanel>
@@ -330,13 +350,13 @@
                                         </Grid.RowDefinitions>
                                         <TextBlock Text="X" Foreground="#FF6B6B" VerticalAlignment="Center" />
                                         <Slider Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="0.5" LargeChange="5" Value="{Binding AdjustX}" VerticalAlignment="Center" Margin="2,2" Focusable="False" />
-                                        <TextBox Grid.Column="2" Text="{Binding AdjustX, StringFormat=0.0, UpdateSourceTrigger=LostFocus}" />
+                                        <TextBox Grid.Column="2" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="-180" ctl:NumberScrub.Maximum="180" Text="{Binding AdjustX, StringFormat=0.0, UpdateSourceTrigger=LostFocus}" />
                                         <TextBlock Grid.Row="1" Text="Y" Foreground="#7BD88F" VerticalAlignment="Center" />
                                         <Slider Grid.Row="1" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="0.5" LargeChange="5" Value="{Binding AdjustY}" VerticalAlignment="Center" Margin="2,2" Focusable="False" />
-                                        <TextBox Grid.Row="1" Grid.Column="2" Text="{Binding AdjustY, StringFormat=0.0, UpdateSourceTrigger=LostFocus}" />
+                                        <TextBox Grid.Row="1" Grid.Column="2" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="-180" ctl:NumberScrub.Maximum="180" Text="{Binding AdjustY, StringFormat=0.0, UpdateSourceTrigger=LostFocus}" />
                                         <TextBlock Grid.Row="2" Text="Z" Foreground="#6FA8FF" VerticalAlignment="Center" />
                                         <Slider Grid.Row="2" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="0.5" LargeChange="5" Value="{Binding AdjustZ}" VerticalAlignment="Center" Margin="2,2" Focusable="False" />
-                                        <TextBox Grid.Row="2" Grid.Column="2" Text="{Binding AdjustZ, StringFormat=0.0, UpdateSourceTrigger=LostFocus}" />
+                                        <TextBox Grid.Row="2" Grid.Column="2" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="-180" ctl:NumberScrub.Maximum="180" Text="{Binding AdjustZ, StringFormat=0.0, UpdateSourceTrigger=LostFocus}" />
                                     </Grid>
                                     <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
                                         <Button Content="Reset" Command="{Binding ResetAdjustmentCommand}" Focusable="False" ToolTip="Reset this bone for the current mode (all frames / this frame)" />
@@ -396,7 +416,8 @@
                                 IsSnapToTickEnabled="False" Focusable="False" Margin="4,3,4,0" PreviewMouseDown="Scrub_Started" />
                         <ctl:TimelineView x:Name="Timeline" FrameCount="{Binding FrameCount}" CurrentFrame="{Binding CurrentFrame}" Fps="{Binding Fps}"
                                           RangeStart="{Binding ExportStartFrame}" RangeEnd="{Binding ExportEndFrame}" Segments="{Binding Segments}" Keys="{Binding AdjustKeyFrames}"
-                                          ToolTip="Click/drag to scrub · drag the blue markers to set the export range" />
+                                          SelectedIndex="{Binding SelectedSequenceIndex, Mode=OneWay}"
+                                          ToolTip="Click/drag to scrub · blue flags on the ruler = export range · drag a layer edge to trim that animation's start/end · Alt+drag a layer to slip" />
                     </DockPanel>
                 </Border>
             </Grid>
@@ -509,7 +530,7 @@
                             <TextBlock Text="Height scale" Style="{StaticResource Header}" />
                             <StackPanel Orientation="Horizontal">
                                 <CheckBox Content="Auto" IsChecked="{Binding HeightScaleAuto}" ToolTip="Target hip height / source hip height" />
-                                <TextBox Width="80" Text="{Binding HeightScale, UpdateSourceTrigger=LostFocus, StringFormat=0.####}" IsEnabled="{Binding HeightScaleAuto, Converter={StaticResource InverseBool}}" />
+                                <TextBox Width="80" ctl:NumberScrub.Step="0.01" ctl:NumberScrub.Minimum="0.01" Text="{Binding HeightScale, UpdateSourceTrigger=LostFocus, StringFormat=0.####}" IsEnabled="{Binding HeightScaleAuto, Converter={StaticResource InverseBool}}" />
                                 <TextBlock Text="{Binding AutoHeightScale, StringFormat=auto \= {0:0.####}}" Style="{StaticResource Dim}" VerticalAlignment="Center" Margin="8,0,0,0" />
                             </StackPanel>
                             <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,3,0,0"
@@ -565,9 +586,9 @@
                                 <TextBlock Text="Frame range" Style="{StaticResource Header}" />
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="Start" Style="{StaticResource Label}" />
-                                    <TextBox Width="56" Text="{Binding ExportStartFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" ToolTip="Blank = 0" />
+                                    <TextBox Width="56" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding ExportStartFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" />
                                     <TextBlock Text="End" Style="{StaticResource Label}" Margin="10,0,6,0" />
-                                    <TextBox Width="56" Text="{Binding ExportEndFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" ToolTip="Blank = last frame" />
+                                    <TextBox Width="56" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding ExportEndFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" />
                                     <Button Content="Start = current" Command="{Binding SetStartToCurrentCommand}" Margin="8,0,4,0" />
                                     <Button Content="End = current" Command="{Binding SetEndToCurrentCommand}" />
                                     <Button Content="Clear" Command="{Binding ClearRangeCommand}" />
@@ -576,7 +597,7 @@
                                 <TextBlock Text="Frame rate" Style="{StaticResource Header}" Margin="0,10,0,3" />
                                 <StackPanel Orientation="Horizontal">
                                     <ComboBox Width="90" ItemsSource="{x:Static vm:MainViewModel.FpsModes}" SelectedItem="{Binding FpsMode}" />
-                                    <TextBox Width="60" Margin="6,0,0,0" Text="{Binding CustomFps, UpdateSourceTrigger=LostFocus}" Visibility="{Binding IsCustomFps, Converter={StaticResource BoolVis}}" />
+                                    <TextBox Width="60" Margin="6,0,0,0" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="1" Text="{Binding CustomFps, UpdateSourceTrigger=LostFocus}" Visibility="{Binding IsCustomFps, Converter={StaticResource BoolVis}}" />
                                     <TextBlock Text="fps" Style="{StaticResource Label}" Margin="6,0,0,0" Visibility="{Binding IsCustomFps, Converter={StaticResource BoolVis}}" />
                                 </StackPanel>
 
@@ -594,15 +615,15 @@
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                                     <TextBlock Text="Offset X" Style="{StaticResource Label}" />
-                                    <TextBox Width="54" Text="{Binding OffsetX, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBox Width="54" ctl:NumberScrub.Step="0.01" Text="{Binding OffsetX, UpdateSourceTrigger=LostFocus}" />
                                     <TextBlock Text="Y" Style="{StaticResource Label}" Margin="6,0,6,0" />
-                                    <TextBox Width="54" Text="{Binding OffsetY, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBox Width="54" ctl:NumberScrub.Step="0.01" Text="{Binding OffsetY, UpdateSourceTrigger=LostFocus}" />
                                     <TextBlock Text="Z" Style="{StaticResource Label}" Margin="6,0,6,0" />
-                                    <TextBox Width="54" Text="{Binding OffsetZ, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBox Width="54" ctl:NumberScrub.Step="0.01" Text="{Binding OffsetZ, UpdateSourceTrigger=LostFocus}" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                                     <TextBlock Text="Yaw offset (°)" Style="{StaticResource Label}" />
-                                    <TextBox Width="60" Text="{Binding YawOffsetDegrees, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBox Width="60" ctl:NumberScrub.Step="1" Text="{Binding YawOffsetDegrees, UpdateSourceTrigger=LostFocus}" />
                                 </StackPanel>
 
                                 <TextBlock Text="Root motion" Style="{StaticResource Header}" Margin="0,10,0,3" />
@@ -622,11 +643,11 @@
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                                     <TextBlock Text="Scale X" Style="{StaticResource Label}" />
-                                    <TextBox Width="54" Text="{Binding RootMotionScaleX, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBox Width="54" ctl:NumberScrub.Step="0.01" Text="{Binding RootMotionScaleX, UpdateSourceTrigger=LostFocus}" />
                                     <TextBlock Text="Y" Style="{StaticResource Label}" Margin="6,0,6,0" />
-                                    <TextBox Width="54" Text="{Binding RootMotionScaleY, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBox Width="54" ctl:NumberScrub.Step="0.01" Text="{Binding RootMotionScaleY, UpdateSourceTrigger=LostFocus}" />
                                     <TextBlock Text="Z" Style="{StaticResource Label}" Margin="6,0,6,0" />
-                                    <TextBox Width="54" Text="{Binding RootMotionScaleZ, UpdateSourceTrigger=LostFocus}" />
+                                    <TextBox Width="54" ctl:NumberScrub.Step="0.01" Text="{Binding RootMotionScaleZ, UpdateSourceTrigger=LostFocus}" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                                     <CheckBox Content="Follow rotation from" IsChecked="{Binding FollowRotation}" VerticalAlignment="Center"

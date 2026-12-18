@@ -375,7 +375,103 @@ public static class SelfTest
         vm.SelectedSequenceItem = vm.Sequence.Last();
         vm.RemoveSequenceItemCommand.Execute(null);
         await vm.RebuildPreviewAsync();
-        Check(vm.Sequence.Count == 1 && vm.Segments.Count == 0, "back to single animation");
+        Check(vm.Sequence.Count == 1 && vm.Segments.Count == 1, "back to single animation");
+
+        Step("picking another animation restarts from its first frame");
+        {
+            var other2 = vm.Source.AllAnimations.FirstOrDefault(a => !a.Equals(anim, StringComparison.OrdinalIgnoreCase)) ?? anim;
+            vm.CurrentFrame = 150;
+            vm.IsPlaying = true;
+            vm.SelectedSourceAnimation = other2;
+            await vm.RebuildPreviewAsync();
+            Check(vm.CurrentFrame == (vm.ExportStartFrame ?? 0) && vm.IsPlaying, $"{other2}: playhead at {vm.CurrentFrame}, still playing");
+            vm.CurrentFrame = 40;
+            vm.Sequence[0].EndFrame = vm.FrameCount - 10;   // same animation, trimmed: keeps the frame
+            await vm.RebuildPreviewAsync();
+            Check(vm.CurrentFrame == 40, $"trimming the same animation keeps the frame ({vm.CurrentFrame})");
+            vm.IsPlaying = false;
+            vm.SelectedSourceAnimation = anim;
+            await vm.RebuildPreviewAsync();
+            Check(vm.CurrentFrame == 0 && vm.Sequence[0].Model.EndFrame == null, $"back to {anim} at frame {vm.CurrentFrame}");
+        }
+
+        Step("mixed sequence (source + target animation)");
+        {
+            vm.ClearUndo();
+            vm.TargetAnimationToAdd = baseAnim;
+            vm.AddTargetToSequenceCommand.Execute(null);
+            await vm.RebuildPreviewAsync();
+            var segs = vm.Segments;
+            Check(vm.Sequence.Count == 2 && segs.Count == 2 && segs[1].FromTarget && !segs[0].FromTarget,
+                $"added target {baseAnim}: " + string.Join(", ", segs.Select(x => $"[{(x.FromTarget ? "T" : "S")} {x.Start:0}-{x.End:0}]")) + $", {vm.FrameCount} frames");
+            Check(vm.FrameCount == (int)MathF.Round(segs[^1].End) + 1, "timeline length = layout");
+            Check(vm.SourceClip != null && vm.SourceClip.FrameCount == vm.FrameCount, "source preview stays aligned (holds its pose during the target item)");
+            // Inside the target item (after its cross-fade): the target animation as is.
+            var tclip = vm.Project.GetTargetClip(baseAnim);
+            var seg = segs[1];
+            int f = (int)Math.Ceiling(seg.BlendEnd) + 2;
+            if (f < seg.End)
+            {
+                var pose = tclip.SamplePose(seg.ClipFrame(f));
+                float err = 0;
+                for (int b = 0; b < pose.Length; b++) err = Math.Max(err, (pose[b].Translation - vm.RetargetedClip.Frames[f][b].Translation).Length());
+                Check(err < 1e-3f, $"frame {f} = target {baseAnim} frame {seg.ClipFrame(f):0.#} (max translation diff {err:0.00000})");
+            }
+            int last0 = vm.Sequence[0].ClipLast ?? -1;
+            Check(last0 == segs[0].ClipFrames - 1 && vm.Sequence[0].EndFrame == last0, $"End shows the real last frame ({vm.Sequence[0].EndFrame}) instead of blank");
+
+            // Timeline trim of item 1's end (as dragging its right edge).
+            vm.ClearUndo();
+            vm.BeginSequenceTrim(0, MainViewModel.TrimEdge.End);
+            vm.SetSequenceTrim(0, 0, 100);
+            vm.SetSequenceTrim(0, 0, 120);
+            vm.EndSequenceTrim();
+            await vm.RebuildPreviewAsync();
+            Check(Math.Abs(vm.Segments[0].End - 120 * vm.Segments[0].Scale) < 0.01f && vm.Sequence[0].EndFrame == 120,
+                $"trim end → 120: item 1 ends at {vm.Segments[0].End:0.#}, item 2 starts at {vm.Segments[1].Start:0.#}");
+            Check(Math.Abs(vm.CurrentFrame - (vm.Segments[0].End - 1)) < 0.01f, $"playhead follows the dragged edge (frame {vm.CurrentFrame})");
+            Check(vm.CanUndo && vm.UndoLabel.StartsWith("Undo Trim"), $"one undo step ({vm.UndoLabel})");
+            vm.Undo();
+            await vm.RebuildPreviewAsync();
+            Check(vm.Sequence[0].Model.EndFrame == null && Math.Abs(vm.Segments[0].ClipEnd - last0) < 0.01f, "undo restores the full length");
+
+            // Slip: start and end together.
+            vm.BeginSequenceTrim(0, MainViewModel.TrimEdge.Slip);
+            vm.SetSequenceTrim(0, 30, 130);
+            vm.EndSequenceTrim();
+            await vm.RebuildPreviewAsync();
+            Check(vm.Sequence[0].StartFrame == 30 && vm.Sequence[0].EndFrame == 130 && Math.Abs(vm.Segments[0].End - 100 * vm.Segments[0].Scale) < 0.01f, "slip 30–130");
+
+            // Timeline picture (layers, ghosts, selection).
+            int tlFrames = vm.FrameCount; var tlSegs = vm.Segments; int? tlRs = vm.ExportStartFrame, tlRe = vm.ExportEndFrame;
+            Exception tlError = null;
+            var sta = new Thread(() => { try {
+                var tl = new AutoRetargetter.App.Controls.TimelineView
+                {
+                    FrameCount = tlFrames, CurrentFrame = 60, Segments = tlSegs, SelectedIndex = 1,
+                    RangeStart = tlRs, RangeEnd = tlRe,
+                };
+                tl.Measure(new System.Windows.Size(900, 90));
+                tl.Arrange(new System.Windows.Rect(0, 0, 900, 90));
+                var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(900, 90, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                bmp.Render(tl);
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+                var png = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(outPath)), "timeline.png");
+                using (var fs = File.Create(png)) enc.Save(fs);
+                Console.WriteLine($"[selftest] timeline PNG: {png}");
+            } catch (Exception ex) { tlError = ex; } });
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            sta.Join();
+            if (tlError != null) Fail("timeline render: " + tlError.Message);
+
+            vm.Undo();   // slip
+            vm.SelectedSequenceItem = vm.Sequence.Last();
+            vm.RemoveSequenceItemCommand.Execute(null);
+            await vm.RebuildPreviewAsync();
+            Check(vm.Sequence.Count == 1 && !vm.Sequence[0].FromTarget && vm.Sequence[0].Model.StartFrame == 0, "back to the single source animation");
+        }
 
         Step("export");
         sw.Restart();

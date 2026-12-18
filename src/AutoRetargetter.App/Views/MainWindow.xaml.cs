@@ -60,6 +60,10 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(DispatcherPriority.Background, ScrollLogToEnd);
         };
         Timeline.ScrubStarted += (_, _) => Vm.IsPlaying = false;
+        Timeline.SegmentClicked += i => { if (i >= 0 && i < Vm.Sequence.Count) Vm.SelectedSequenceItem = Vm.Sequence[i]; };
+        Timeline.TrimStarted += Vm.BeginSequenceTrim;
+        Timeline.TrimChanged += Vm.SetSequenceTrim;
+        Timeline.TrimEnded += Vm.EndSequenceTrim;
         RestoreLayout();
         StartGl();
         Vm.LogInfo($"AutoRetargetter ready. {AppSettings.OodleStatus}. Sekiro folder: {settings.SekiroFolder}");

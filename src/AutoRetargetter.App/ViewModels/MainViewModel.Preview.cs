@@ -15,6 +15,15 @@ public sealed class TimelineSegment
     public float BlendEnd;
     public string Label;
     public int Index;
+    /// <summary>Target character animation (not retargeted).</summary>
+    public bool FromTarget;
+    /// <summary>Clip frames played (ClipStart at Start, ClipEnd at End), clip length, output frames per clip frame.</summary>
+    public float ClipStart, ClipEnd;
+    public int ClipFrames;
+    public float Scale = 1;
+    /// <summary>Output frame of a clip frame (also outside the played part: the trimmed "ghost").</summary>
+    public float OutputFrame(float clipFrame) => Start + (clipFrame - ClipStart) * Scale;
+    public float ClipFrame(float outputFrame) => ClipStart + (outputFrame - Start) / Math.Max(1e-6f, Scale);
 }
 
 public sealed partial class MainViewModel
@@ -25,6 +34,9 @@ public sealed partial class MainViewModel
         public string AdjustmentsKey;
         public string Error, FinalError;
         public List<TimelineSegment> Segments = new();
+        public List<SequenceItem> Items = new();
+        /// <summary>Which animations were built (names + source/target), without their frame ranges.</summary>
+        public string AnimKey;
         public long Ms;
     }
 
@@ -109,9 +121,9 @@ public sealed partial class MainViewModel
     private bool CanBuild(out string reason)
     {
         var p = Project;
-        reason = p.Source == null ? "Load a source character." :
-                 p.Target == null ? "Load a target character." :
-                 p.Sequence.Count == 0 ? "Pick a source animation." : null;
+        reason = p.Sequence.Count == 0 ? "Pick a source animation." :
+                 p.Source == null && p.HasSourceItems ? "Load a source character." :
+                 p.Target == null ? "Load a target character." : null;
         return reason == null;
     }
 
@@ -145,6 +157,11 @@ public sealed partial class MainViewModel
         finally { mRebuilding = false; }
     }
 
+    private static string AnimationsKey(IEnumerable<SequenceItem> seq) => string.Join("|", seq.Select(s => (s.FromTarget ? "t:" : "s:") + s.Animation));
+
+    /// <summary>Animations shown by the last applied build (null = none yet).</summary>
+    private string mShownAnimKey;
+
     private static string AdjustmentsKey(IEnumerable<PoseAdjustment> list) => string.Join("|", list.Select(a => a.ToString()));
 
     private static PreviewResult BuildPreviewCore(RetargetProject p, List<PoseAdjustment> adjustments)
@@ -153,29 +170,21 @@ public sealed partial class MainViewModel
         var sw = Stopwatch.StartNew();
         try
         {
-            r.SourceClip = p.BuildSourceClip();
+            var seq = p.Sequence;
+            r.Items = seq.ToList();
+            r.AnimKey = AnimationsKey(seq);
+            // Target-only sequence: nothing to show on the source character.
+            r.SourceClip = p.HasSourceItems ? p.BuildSourceClip() : null;
             r.RetargetedRaw = p.BuildRetargetedRaw();
             r.Retargeted = PoseAdjuster.Apply(r.RetargetedRaw, adjustments);
             r.AdjustmentsKey = AdjustmentsKey(adjustments);
-            var seq = p.Sequence;
-            if (seq.Count >= 2)
-            {
-                float dt = p.GetSourceClip(seq[0].Animation).FrameDuration;
-                float t = 0;
-                for (int i = 0; i < seq.Count; i++)
+            foreach (var s in p.SequenceLayout())
+                r.Segments.Add(new TimelineSegment
                 {
-                    var clip = p.GetSourceClip(seq[i].Animation);
-                    float end = seq[i].EndFrame ?? Math.Max(0, clip.FrameCount - 1);
-                    float played = Math.Max(0, end - seq[i].StartFrame) * clip.FrameDuration;
-                    float blend = i > 0 ? seq[i].BlendFrames * clip.FrameDuration : 0;
-                    r.Segments.Add(new TimelineSegment
-                    {
-                        Index = i, Label = seq[i].Animation,
-                        Start = t / dt, End = (t + played) / dt, BlendEnd = (t + Math.Min(blend, played)) / dt,
-                    });
-                    t += played;
-                }
-            }
+                    Index = s.Index, Label = seq[s.Index].Animation, FromTarget = seq[s.Index].FromTarget,
+                    Start = s.Start, End = s.End, BlendEnd = s.BlendEnd,
+                    ClipStart = s.ClipStart, ClipEnd = s.ClipEnd, ClipFrames = s.ClipFrames, Scale = s.Scale,
+                });
         }
         catch (Exception ex)
         {
@@ -209,7 +218,14 @@ public sealed partial class MainViewModel
         FrameCount = r.Retargeted.FrameCount;
         EnsureExportRange();
         Segments = r.Segments;
+        for (int i = 0; i < Sequence.Count && i < r.Items.Count; i++)
+            if (Sequence[i].Model == r.Items[i]) Sequence[i].ClipLast = Math.Max(0, r.Segments[i].ClipFrames - 1);
         ClampToRange();
+        // Another animation picked (or the combo's animations changed): start from its first frame, also
+        // while playing. Trims and other edits of the same animations keep the current frame.
+        if (mShownAnimKey != null && r.AnimKey != mShownAnimKey && mTrim == null) CurrentFrame = PlayRange().Lo;
+        mShownAnimKey = r.AnimKey;
+        FollowTrim();
         InvalidatePose();
         PreviewInfo = $"{r.Retargeted.Name} · {FrameCount} frames @ {Fps:0.##} fps" +
                       (mFinal != null ? $" · export {mFinal.FrameCount} frames @ {mFinal.FramesPerSecond:0.##} fps" : " · export options invalid") +
@@ -224,6 +240,7 @@ public sealed partial class MainViewModel
     private void ClearPreview(string reason)
     {
         mSourceClip = mRetargeted = mFinal = mRetargetedRaw = null;
+        mShownAnimKey = null;
         FrameCount = 0;
         CurrentFrame = 0;
         Segments = new List<TimelineSegment>();

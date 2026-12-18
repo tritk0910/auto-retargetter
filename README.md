@@ -18,6 +18,10 @@ meshes side by side, and writes a `.hkx` you can drop straight into the target's
 - **Root motion.** Choose keep, extract from a bone, bake into the root, or remove. **Follow rotation**
   moves the Master bone's turn into the root motion yaw, so cameras that follow root motion rotate
   (for example in Souls AI Studio).
+- **Mix source and target animations.** A combo can also play the target character's own animations
+  as they are, between retargeted ones.
+- **After Effects style editing.** Every sequence item is a timeline layer: drag its edges to trim,
+  Alt+drag to slip. Drag any number field left/right to change it.
 - **Combo sequences.** Chain several animations, each with its own start/end frame, blend frames and
   loop setting.
 - **Pose tweaks.** Click a bone in the viewport and rotate it with sliders or a Blender-style rotation

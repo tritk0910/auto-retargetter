@@ -156,9 +156,11 @@ if (args.Length >= 5 && args[0] == "seq")
     foreach (var item in args[4].Split(','))
     {
         var parts = item.Split(':');
-        p.Sequence.Add(new SequenceItem { Animation = parts[0], StartFrame = parts.Length > 1 ? float.Parse(parts[1]) : 0, EndFrame = parts.Length > 2 && parts[2] != "" ? float.Parse(parts[2]) : null, BlendFrames = parts.Length > 3 ? float.Parse(parts[3]) : 6 });
+        bool fromTarget = parts[0].StartsWith("t:", StringComparison.OrdinalIgnoreCase);   // t:a000_003000 = target animation
+        if (fromTarget) parts[0] = parts[0][2..];
+        p.Sequence.Add(new SequenceItem { FromTarget = fromTarget, Animation = parts[0], StartFrame = parts.Length > 1 ? float.Parse(parts[1]) : 0, EndFrame = parts.Length > 2 && parts[2] != "" ? float.Parse(parts[2]) : null, BlendFrames = parts.Length > 3 ? float.Parse(parts[3]) : 6 });
     }
-    foreach (var s in p.Sequence) { var c = p.GetSourceClip(s.Animation); Console.WriteLine($"  {s.Animation}: {c.FrameCount}f {c.FramesPerSecond:0}fps rmEnd {c.RootMotion.Samples.LastOrDefault()}"); }
+    foreach (var s in p.Sequence) { var c = p.GetItemClip(s); Console.WriteLine($"  {(s.FromTarget ? "t:" : "")}{s.Animation}: {c.FrameCount}f {c.FramesPerSecond:0}fps rmEnd {c.RootMotion.Samples.LastOrDefault()}"); }
     var sw = System.Diagnostics.Stopwatch.StartNew();
     var srcClip = p.BuildSourceClip();
     Console.WriteLine($"sequence: {srcClip.FrameCount}f rmEnd {srcClip.RootMotion.Samples[^1]} ({sw.ElapsedMilliseconds}ms)");

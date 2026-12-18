@@ -213,8 +213,11 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(BaseAnimation));
         OnPropertyChanged(nameof(SameSkeletonInfo));
         foreach (var s in Sequence)
-            if (Project.Source != null && Project.Source.FindAnimation(s.Animation ?? "") == null)
-                LogWarning($"Sequence animation '{s.Animation}' is not in the source character.");
+        {
+            var chr = s.FromTarget ? Project.Target : Project.Source;
+            if (chr != null && chr.FindAnimation(s.Animation ?? "") == null)
+                LogWarning($"Sequence animation '{s.Animation}' is not in the {(s.FromTarget ? "target" : "source")} character.");
+        }
         RequestFrameCamera?.Invoke();
         RequestRebuild();
     }
@@ -260,20 +263,102 @@ public sealed partial class MainViewModel : ObservableObject
         // Single-animation mode: picking an animation replaces the only sequence item.
         if (Sequence.Count <= 1)
         {
-            if (Sequence.Count == 1 && Sequence[0].Animation == value) return;
+            if (Sequence.Count == 1 && Sequence[0].Animation == value && !Sequence[0].FromTarget) return;
+            RecordUndo("Select animation", "seq:select");
             Sequence.Clear();
             AddSequenceItem(value);
         }
     }
 
-    private void AddSequenceItem(string anim)
+    private SequenceItemViewModel NewSequenceItem(SequenceItem model) =>
+        new(model, OnSequenceItemChanged, (item, prop) => RecordUndo($"Sequence {item.Index}: {prop}", $"seq:{item.Index}:{prop}"));
+
+    private void AddSequenceItem(string anim, bool fromTarget = false)
     {
-        var item = new SequenceItem { Animation = anim, BlendFrames = Sequence.Count == 0 ? 0 : 6 };
-        Sequence.Add(new SequenceItemViewModel(item, OnSequenceItemChanged));
+        var item = new SequenceItem { Animation = anim, FromTarget = fromTarget, BlendFrames = Sequence.Count == 0 ? 0 : 6 };
+        Sequence.Add(NewSequenceItem(item));
         SyncSequence();
     }
 
     private void OnSequenceItemChanged(SequenceItemViewModel item) => SyncSequence();
+
+    /// <summary>Replaces the sequence (undo/redo), keeping the selected row.</summary>
+    private void RestoreSequence(List<SequenceItem> items)
+    {
+        int sel = SelectedSequenceItem == null ? -1 : Sequence.IndexOf(SelectedSequenceItem);
+        mSuppressSelection = true;
+        try
+        {
+            Sequence.Clear();
+            foreach (var s in items) Sequence.Add(NewSequenceItem(s));
+            SelectedSourceAnimation = Sequence.FirstOrDefault(s => !s.FromTarget)?.Animation ?? SelectedSourceAnimation;
+        }
+        finally { mSuppressSelection = false; }
+        SelectedSequenceItem = Sequence.Count == 0 ? null : Sequence[Math.Clamp(sel, 0, Sequence.Count - 1)];
+        SyncSequence();
+    }
+
+    public int SelectedSequenceIndex => SelectedSequenceItem == null ? -1 : Sequence.IndexOf(SelectedSequenceItem);
+    partial void OnSelectedSequenceItemChanged(SequenceItemViewModel value) => OnPropertyChanged(nameof(SelectedSequenceIndex));
+
+    /// <summary>Target animation picked in the "add target animation" box.</summary>
+    [ObservableProperty] private string targetAnimationToAdd;
+
+    /// <summary>Appends a target character animation (played as is, not retargeted) to the sequence.</summary>
+    [RelayCommand]
+    private void AddTargetToSequence()
+    {
+        var name = TargetAnimationToAdd?.Trim();
+        var file = string.IsNullOrEmpty(name) ? null : Project.Target?.FindAnimation(name);
+        if (file == null) { LogWarning(Project.Target == null ? "Load a target character first." : "Pick a target animation to add."); return; }
+        RecordUndo("Add target animation");
+        AddSequenceItem(file.Name, fromTarget: true);
+        SelectedSequenceItem = Sequence.LastOrDefault();
+    }
+
+    // ---------------------------------------------------- timeline trim (After Effects style layer edges)
+
+    public enum TrimEdge { Start, End, Slip }
+    private (int Index, TrimEdge Edge)? mTrim;
+
+    /// <summary>Starts a trim drag on the timeline: one undo step, the playhead follows the dragged edge.</summary>
+    public void BeginSequenceTrim(int index, TrimEdge edge)
+    {
+        if (index < 0 || index >= Sequence.Count) return;
+        BeginUndoGesture($"Trim {Sequence[index].Animation}");
+        mTrim = (index, edge);
+        SelectedSequenceItem = Sequence[index];
+        IsPlaying = false;
+    }
+
+    public void SetSequenceTrim(int index, float start, float end)
+    {
+        if (index < 0 || index >= Sequence.Count) return;
+        Sequence[index].SetRange(start, end);
+    }
+
+    public void EndSequenceTrim()
+    {
+        if (mTrim == null) return;
+        EndUndoGesture();
+        // Keep following until the build of the final values has landed.
+        var t = mTrim;
+        mTrimRelease = t;
+        mTrim = null;
+    }
+    private (int Index, TrimEdge Edge)? mTrimRelease;
+
+    /// <summary>After a build: put the playhead on the dragged edge so the viewport shows that frame.</summary>
+    private void FollowTrim()
+    {
+        var t = mTrim ?? mTrimRelease;
+        if (t == null) return;
+        if (mTrim == null) mTrimRelease = null;
+        var segs = Segments;
+        if (t.Value.Index >= segs.Count) return;
+        var s = segs[t.Value.Index];
+        CurrentFrame = Math.Clamp(t.Value.Edge == TrimEdge.End ? MathF.Max(s.Start, s.End - 1) : s.Start, 0, Math.Max(0, FrameCount - 1));
+    }
 
     /// <summary>Copies the sequence into the project (copy-on-write: a running build keeps its list).</summary>
     private void SyncSequence()
@@ -288,8 +373,9 @@ public sealed partial class MainViewModel : ObservableObject
     public string SequenceInfo => Sequence.Count switch
     {
         0 => "Pick a source animation.",
-        1 => "Single animation.",
-        _ => $"Combo of {Sequence.Count} animations.",
+        1 => Sequence[0].FromTarget ? "Single target animation (not retargeted)." : "Single animation.",
+        _ => $"Combo of {Sequence.Count} animations" +
+             (Sequence.Any(s => s.FromTarget) ? $" ({Sequence.Count(s => s.FromTarget)} from the target, played as is)." : "."),
     };
 
     [RelayCommand]
@@ -298,6 +384,7 @@ public sealed partial class MainViewModel : ObservableObject
         var names = selected?.OfType<string>().ToList();
         if (names == null || names.Count == 0) names = SelectedSourceAnimation != null ? new() { SelectedSourceAnimation } : new();
         if (names.Count == 0) { LogWarning("Select a source animation to add."); return; }
+        RecordUndo("Add to sequence");
         foreach (var n in names) AddSequenceItem(n);
         SelectedSequenceItem = Sequence.LastOrDefault();
     }
@@ -306,6 +393,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void RemoveSequenceItem()
     {
         if (SelectedSequenceItem == null) return;
+        RecordUndo("Remove from sequence");
         int i = Sequence.IndexOf(SelectedSequenceItem);
         Sequence.Remove(SelectedSequenceItem);
         if (Sequence.Count > 0 && Sequence[0].BlendFrames != 0 && i == 0) { /* first entry blend is ignored by the sequencer */ }
@@ -325,6 +413,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (s == null) return;
         int i = Sequence.IndexOf(s), j = i + d;
         if (j < 0 || j >= Sequence.Count) return;
+        RecordUndo("Move in sequence");
         Sequence.Move(i, j);
         SelectedSequenceItem = s;
         SyncSequence();
@@ -333,6 +422,8 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ClearSequence()
     {
+        if (Sequence.Count == 0) return;
+        RecordUndo("Clear sequence");
         Sequence.Clear();
         SyncSequence();
     }
@@ -417,9 +508,9 @@ public sealed partial class MainViewModel : ObservableObject
 
         mSuppressSelection = true;
         Sequence.Clear();
-        foreach (var s in p.Sequence) Sequence.Add(new SequenceItemViewModel(s, OnSequenceItemChanged));
+        foreach (var s in p.Sequence) Sequence.Add(NewSequenceItem(s));
         for (int i = 0; i < Sequence.Count; i++) Sequence[i].Index = i + 1;
-        SelectedSourceAnimation = Sequence.FirstOrDefault()?.Animation;
+        SelectedSourceAnimation = Sequence.FirstOrDefault(s => !s.FromTarget)?.Animation;
         mSuppressSelection = false;
 
         OutputPath = p.LastExportPath;

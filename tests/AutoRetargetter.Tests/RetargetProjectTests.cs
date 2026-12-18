@@ -19,7 +19,7 @@ public class RetargetProjectTests
             Sequence =
             {
                 new SequenceItem { Animation = "a000_003000", StartFrame = 0, EndFrame = 40, BlendFrames = 0 },
-                new SequenceItem { Animation = "a000_003001", StartFrame = 2.5f, EndFrame = null, BlendFrames = 8, Weight = 0.75f, IsLoop = true },
+                new SequenceItem { Animation = "a000_003001", StartFrame = 2.5f, EndFrame = null, BlendFrames = 8, Weight = 0.75f, IsLoop = true, FromTarget = true },
             },
             BaseAnimation = "a000_000000",
             BoneMap = map,
@@ -55,7 +55,7 @@ public class RetargetProjectTests
         {
             var a = p.Sequence[i];
             var b = q.Sequence[i];
-            Assert.Equal((a.Animation, a.StartFrame, a.EndFrame, a.BlendFrames, a.Weight, a.IsLoop), (b.Animation, b.StartFrame, b.EndFrame, b.BlendFrames, b.Weight, b.IsLoop));
+            Assert.Equal((a.Animation, a.StartFrame, a.EndFrame, a.BlendFrames, a.Weight, a.IsLoop, a.FromTarget), (b.Animation, b.StartFrame, b.EndFrame, b.BlendFrames, b.Weight, b.IsLoop, b.FromTarget));
         }
 
         Assert.Equal(p.Retarget.HeightScale, q.Retarget.HeightScale);

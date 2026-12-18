@@ -12,6 +12,11 @@ public sealed class SequenceItem
     public float BlendFrames { get; set; } = 6;
     public float Weight { get; set; } = 1;
     public bool IsLoop { get; set; }
+    /// <summary>
+    /// True = an animation of the TARGET character, played as is (no retarget) between retargeted source
+    /// animations. False = a source animation (retargeted).
+    /// </summary>
+    public bool FromTarget { get; set; }
 }
 
 public sealed class RetargetSettings
@@ -103,23 +108,82 @@ public sealed class RetargetProject
     public AnimationClip GetSourceClip(string name) => GetClip(Source, name);
     public AnimationClip GetTargetClip(string name) => GetClip(Target, name);
 
-    /// <summary>The source animation (sequence baked when it has several items), on the source skeleton.</summary>
+    /// <summary>True when the sequence uses animations of the target character (mixed sequence).</summary>
+    public bool HasTargetItems => Sequence.Any(s => s.FromTarget);
+    public bool HasSourceItems => Sequence.Any(s => !s.FromTarget);
+
+    /// <summary>The item's own clip: a source animation, or a target animation for <see cref="SequenceItem.FromTarget"/>.</summary>
+    public AnimationClip GetItemClip(SequenceItem s)
+    {
+        var chr = s.FromTarget ? Target : Source;
+        if (chr == null) throw new InvalidOperationException($"Load the {(s.FromTarget ? "target" : "source")} character first ({s.Animation}).");
+        return GetClip(chr, s.Animation);
+    }
+
+    private static SequenceEntry Entry(SequenceItem s, AnimationClip clip) => new()
+    {
+        Clip = clip,
+        StartFrame = s.StartFrame,
+        EndFrame = s.EndFrame,
+        BlendFrames = s.BlendFrames,
+        Weight = s.Weight,
+        IsLoop = s.IsLoop,
+    };
+
+    /// <summary>Where each sequence item plays on the output timeline (same timing as the built clips).</summary>
+    public List<SequenceSegment> SequenceLayout() =>
+        Sequencer.Layout(Sequence.Select(s => Entry(s, GetItemClip(s))).ToList());
+
+    /// <summary>
+    /// The source animation (sequence baked when it has several items), on the source skeleton. Target items
+    /// of a mixed sequence have no source motion: the source character holds the pose of the nearest source
+    /// item for as long as they play, so both timelines stay aligned.
+    /// </summary>
     public AnimationClip BuildSourceClip()
     {
         if (Source == null) throw new InvalidOperationException("Load a source character first.");
         if (Sequence.Count == 0) throw new InvalidOperationException("Pick a source animation.");
+        if (!HasSourceItems) throw new InvalidOperationException("The sequence has no source animation.");
         if (Sequence.Count == 1 && Sequence[0].StartFrame == 0 && Sequence[0].EndFrame == null && !Sequence[0].IsLoop)
             return GetSourceClip(Sequence[0].Animation);
-        var entries = Sequence.Select(s => new SequenceEntry
-        {
-            Clip = GetSourceClip(s.Animation),
-            StartFrame = s.StartFrame,
-            EndFrame = s.EndFrame,
-            BlendFrames = s.BlendFrames,
-            Weight = s.Weight,
-            IsLoop = s.IsLoop,
-        }).ToList();
+        var entries = Sequence.Select((s, i) => Entry(s, s.FromTarget ? HoldClip(i) : GetSourceClip(s.Animation))).ToList();
         return Sequencer.Build(entries, null, Retarget.BlendCurve);
+    }
+
+    /// <summary>
+    /// Source-skeleton stand-in for target item <paramref name="index"/>: same frame count and rate as the target
+    /// clip, constant pose (end of the previous source item, else start of the next one), no root motion.
+    /// </summary>
+    private AnimationClip HoldClip(int index)
+    {
+        var target = GetTargetClip(Sequence[index].Animation);
+        BoneTransform[] pose = null;
+        AnimationClip like = null;
+        for (int i = index - 1; i >= 0 && pose == null; i--)
+            if (!Sequence[i].FromTarget)
+            {
+                like = GetSourceClip(Sequence[i].Animation);
+                pose = like.SamplePose(Math.Clamp(Sequence[i].EndFrame ?? like.FrameCount - 1, 0, like.FrameCount - 1));
+            }
+        for (int i = index + 1; i < Sequence.Count && pose == null; i++)
+            if (!Sequence[i].FromTarget)
+            {
+                like = GetSourceClip(Sequence[i].Animation);
+                pose = like.SamplePose(Math.Clamp(Sequence[i].StartFrame, 0, like.FrameCount - 1));
+            }
+        pose ??= (BoneTransform[])Source.Skeleton.ReferencePose.Clone();
+        int n = Math.Max(1, target.FrameCount);
+        var frames = new BoneTransform[n][];
+        for (int f = 0; f < n; f++) frames[f] = pose;
+        return new AnimationClip
+        {
+            Name = target.Name,
+            Skeleton = Source.Skeleton,
+            FrameDuration = target.FrameDuration,
+            Frames = frames,
+            AnimatedBones = like?.AnimatedBones ?? Enumerable.Repeat(true, Source.Skeleton.BoneCount).ToArray(),
+            RootMotion = new RootMotion { Samples = new System.Numerics.Vector4[n] },
+        };
     }
 
     /// <summary>Source clip retargeted onto the target skeleton, with the pose adjustments (before export processing).</summary>
@@ -129,7 +193,21 @@ public sealed class RetargetProject
     public AnimationClip BuildRetargetedRaw()
     {
         if (Target == null) throw new InvalidOperationException("Load a target character first.");
-        var src = BuildSourceClip();
+        if (Sequence.Count == 0) throw new InvalidOperationException("Pick a source animation.");
+        if (HasTargetItems)
+        {
+            // Mixed sequence: every item onto the target skeleton first (source items retargeted whole,
+            // target items as they are), then the combo is baked on the target skeleton.
+            var entries = Sequence.Select(s => Entry(s, s.FromTarget ? GetTargetClip(s.Animation) : RetargetClip(GetSourceClip(s.Animation)))).ToList();
+            return Sequencer.Build(entries, null, Retarget.BlendCurve);
+        }
+        return RetargetClip(BuildSourceClip());
+    }
+
+    /// <summary>One source-skeleton clip onto the target skeleton.</summary>
+    private AnimationClip RetargetClip(AnimationClip src)
+    {
+        if (Source == null) throw new InvalidOperationException("Load a source character first.");
         if (Retarget.PassThroughSameSkeleton && SameSkeleton)
             return new AnimationClip
             {

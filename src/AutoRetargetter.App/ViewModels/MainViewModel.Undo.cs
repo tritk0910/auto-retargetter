@@ -12,7 +12,7 @@ namespace AutoRetargetter.App.ViewModels;
 /// </summary>
 public sealed partial class MainViewModel
 {
-    private sealed record EditState(string Adjustments, string BoneMap, string Export, string Retarget);
+    private sealed record EditState(string Adjustments, string BoneMap, string Export, string Retarget, string Sequence);
     private sealed record UndoStep(EditState State, string Label);
 
     private const int MaxUndo = 200;
@@ -42,7 +42,8 @@ public sealed partial class MainViewModel
             JsonSerializer.Serialize(p.Adjustments, UndoJson),
             p.BoneMap == null ? null : JsonSerializer.Serialize(p.BoneMap, UndoJson),
             JsonSerializer.Serialize(p.Export, UndoJson),
-            JsonSerializer.Serialize(p.Retarget, UndoJson));
+            JsonSerializer.Serialize(p.Retarget, UndoJson),
+            JsonSerializer.Serialize(p.Sequence, UndoJson));
     }
 
     /// <summary>
@@ -121,7 +122,7 @@ public sealed partial class MainViewModel
         mRestoring = true;
         try
         {
-            bool onlyAdjustments = current.BoneMap == s.BoneMap && current.Export == s.Export && current.Retarget == s.Retarget;
+            bool onlyAdjustments = current.BoneMap == s.BoneMap && current.Export == s.Export && current.Retarget == s.Retarget && current.Sequence == s.Sequence;
             p.Adjustments = JsonSerializer.Deserialize<List<PoseAdjustment>>(s.Adjustments, UndoJson) ?? new();
             if (current.BoneMap != s.BoneMap)
             {
@@ -130,6 +131,7 @@ public sealed partial class MainViewModel
             }
             if (current.Export != s.Export) p.Export = JsonSerializer.Deserialize<ExportOptions>(s.Export, UndoJson);
             if (current.Retarget != s.Retarget) p.Retarget = JsonSerializer.Deserialize<RetargetSettings>(s.Retarget, UndoJson);
+            if (current.Sequence != s.Sequence) RestoreSequence(JsonSerializer.Deserialize<List<SequenceItem>>(s.Sequence, UndoJson) ?? new());
             mLastUndoKey = null;
             MarkDirty();
             // Refresh every binding of the main view model (export/retarget fields, adjust panel...).

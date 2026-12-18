@@ -28,6 +28,22 @@ public sealed class SequenceEntry
 
 public enum BlendCurve { Linear, SmoothStep }
 
+/// <summary>Where one sequence entry sits on the output timeline (output frames) and which clip frames it plays.</summary>
+public sealed class SequenceSegment
+{
+    public int Index;
+    /// <summary>Output frames: entry start, entry end (= next entry's start), end of its cross-fade window.</summary>
+    public float Start, End, BlendEnd;
+    /// <summary>Clip frames played: <see cref="ClipStart"/> plays at <see cref="Start"/>, <see cref="ClipEnd"/> at <see cref="End"/>.</summary>
+    public float ClipStart, ClipEnd;
+    public int ClipFrames;
+    /// <summary>Output frames per clip frame (clip frame duration / output frame duration).</summary>
+    public float Scale;
+
+    /// <summary>Output frame at which clip frame <paramref name="clipFrame"/> plays (also outside the played part).</summary>
+    public float OutputFrame(float clipFrame) => Start + (clipFrame - ClipStart) * Scale;
+}
+
 public static class Sequencer
 {
     /// <summary>
@@ -132,6 +148,31 @@ public static class Sequencer
             AnimatedBones = first.AnimatedBones,
             RootMotion = new RootMotion { Samples = rootMotion, Up = first.RootMotion.Up, Forward = first.RootMotion.Forward },
         };
+    }
+
+    /// <summary>Timeline layout of the entries, with the same timing as <see cref="Build"/>.</summary>
+    public static List<SequenceSegment> Layout(IReadOnlyList<SequenceEntry> entries, float? fps = null)
+    {
+        var list = new List<SequenceSegment>();
+        if (entries == null || entries.Count == 0) return list;
+        float dt = fps is > 0 ? 1f / fps.Value : entries[0].Clip.FrameDuration;
+        float t = 0;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            float cdt = e.Clip.FrameDuration;
+            float played = e.PlayedFrames * cdt;
+            float blend = i > 0 ? Math.Min(e.BlendFrames * cdt, played) : 0;
+            list.Add(new SequenceSegment
+            {
+                Index = i,
+                Start = t / dt, End = (t + played) / dt, BlendEnd = (t + blend) / dt,
+                ClipStart = e.StartFrame, ClipEnd = e.ResolvedEnd, ClipFrames = e.Clip.FrameCount,
+                Scale = cdt / dt,
+            });
+            t += played;
+        }
+        return list;
     }
 
     private static int ActiveIndex(float[] starts, float time, int count)
