@@ -458,6 +458,7 @@ public static class SelfTest
                 var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
                 enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
                 var png = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(outPath)), "timeline.png");
+                Directory.CreateDirectory(Path.GetDirectoryName(png));
                 using (var fs = File.Create(png)) enc.Save(fs);
                 Console.WriteLine($"[selftest] timeline PNG: {png}");
             } catch (Exception ex) { tlError = ex; } });
