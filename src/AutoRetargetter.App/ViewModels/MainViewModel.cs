@@ -31,7 +31,11 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     public AppSettings Settings { get; }
-    public CharacterViewModel Source { get; } = new("Source");
+    /// <summary>One panel model per source character (same order as <see cref="RetargetProject.Sources"/>).</summary>
+    public ObservableCollection<CharacterViewModel> Sources { get; } = new() { new("Source") };
+
+    /// <summary>The source character being edited (panel, bone mapping, height scale).</summary>
+    public CharacterViewModel Source => Sources[Math.Clamp(Project?.ActiveSource ?? 0, 0, Sources.Count - 1)];
     public CharacterViewModel Target { get; } = new("Target");
     public BoneMappingViewModel Mapping { get; }
     public ObservableCollection<SequenceItemViewModel> Sequence { get; } = new();
@@ -212,9 +216,10 @@ public sealed partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(TargetBoneNames));
         OnPropertyChanged(nameof(BaseAnimation));
         OnPropertyChanged(nameof(SameSkeletonInfo));
+        RefreshSourceLabels();
         foreach (var s in Sequence)
         {
-            var chr = s.FromTarget ? Project.Target : Project.Source;
+            var chr = s.FromTarget ? Project.Target : Project.GetSource(s.SourceIndex);
             if (chr != null && chr.FindAnimation(s.Animation ?? "") == null)
                 LogWarning($"Sequence animation '{s.Animation}' is not in the {(s.FromTarget ? "target" : "source")} character.");
         }
@@ -263,7 +268,7 @@ public sealed partial class MainViewModel : ObservableObject
         // Single-animation mode: picking an animation replaces the only sequence item.
         if (Sequence.Count <= 1)
         {
-            if (Sequence.Count == 1 && Sequence[0].Animation == value && !Sequence[0].FromTarget) return;
+            if (Sequence.Count == 1 && Sequence[0].Animation == value && !Sequence[0].FromTarget && Sequence[0].SourceIndex == Project.ActiveSource) return;
             RecordUndo("Select animation", "seq:select");
             Sequence.Clear();
             AddSequenceItem(value);
@@ -271,11 +276,12 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     private SequenceItemViewModel NewSequenceItem(SequenceItem model) =>
-        new(model, OnSequenceItemChanged, (item, prop) => RecordUndo($"Sequence {item.Index}: {prop}", $"seq:{item.Index}:{prop}"));
+        new(model, OnSequenceItemChanged, (item, prop) => RecordUndo($"Sequence {item.Index}: {prop}", $"seq:{item.Index}:{prop}"), () => FromChoices);
 
+    /// <summary>Adds an animation of the active source character (or of the target).</summary>
     private void AddSequenceItem(string anim, bool fromTarget = false)
     {
-        var item = new SequenceItem { Animation = anim, FromTarget = fromTarget, BlendFrames = Sequence.Count == 0 ? 0 : 6 };
+        var item = new SequenceItem { Animation = anim, FromTarget = fromTarget, SourceIndex = fromTarget ? 0 : Project.ActiveSource, BlendFrames = Sequence.Count == 0 ? 0 : 6 };
         Sequence.Add(NewSequenceItem(item));
         SyncSequence();
     }
@@ -291,7 +297,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             Sequence.Clear();
             foreach (var s in items) Sequence.Add(NewSequenceItem(s));
-            SelectedSourceAnimation = Sequence.FirstOrDefault(s => !s.FromTarget)?.Animation ?? SelectedSourceAnimation;
+            SelectedSourceAnimation = Sequence.FirstOrDefault(s => !s.FromTarget && s.SourceIndex == Project.ActiveSource)?.Animation ?? SelectedSourceAnimation;
         }
         finally { mSuppressSelection = false; }
         SelectedSequenceItem = Sequence.Count == 0 ? null : Sequence[Math.Clamp(sel, 0, Sequence.Count - 1)];
@@ -370,11 +376,100 @@ public sealed partial class MainViewModel : ObservableObject
         OnModelEdited();
     }
 
+    // ---------------------------------------------------- several source characters
+
+    /// <summary>"1: c5400", "2: c1310"… (source characters, for the pickers).</summary>
+    public List<string> SourceLabels => Sources.Select((s, i) => $"{i + 1}: {s.Assets?.Name ?? "(not loaded)"}").ToList();
+
+    /// <summary>
+    /// Choices of the sequence "From" column: the source characters (short: "c1310"; "c1310 #2" when the same
+    /// character is loaded twice; "Source 2" when not loaded), then "Target".
+    /// </summary>
+    public List<string> FromChoices
+    {
+        get
+        {
+            var names = Sources.Select((s, i) => s.Assets?.Name ?? $"Source {i + 1}").ToList();
+            var list = names.Select((n, i) => names.Count(x => x == n) > 1 ? $"{n} #{i + 1}" : n).ToList();
+            list.Add("Target");
+            return list;
+        }
+    }
+
+    public bool HasSeveralSources => Sources.Count > 1;
+
+    private void RefreshSourceLabels()
+    {
+        OnPropertyChanged(nameof(SourceLabels));
+        OnPropertyChanged(nameof(FromChoices));
+        OnPropertyChanged(nameof(HasSeveralSources));
+        OnPropertyChanged(nameof(ActiveSourceIndex));
+        foreach (var s in Sequence) s.RefreshFrom();
+    }
+
+    /// <summary>The source character being edited: the Source panel, its animation list, the bone mapping tab.</summary>
+    public int ActiveSourceIndex
+    {
+        get => Project.ActiveSource;
+        set
+        {
+            if (value < 0 || value >= Sources.Count || value == Project.ActiveSource) return;
+            Project.ActiveSource = value;
+            OnActiveSourceChanged();
+        }
+    }
+
+    private void OnActiveSourceChanged()
+    {
+        OnPropertyChanged(nameof(ActiveSourceIndex));
+        OnPropertyChanged(nameof(Source));
+        mSuppressSelection = true;
+        try { SelectedSourceAnimation = Sequence.FirstOrDefault(s => !s.FromTarget && s.SourceIndex == Project.ActiveSource)?.Animation; }
+        finally { mSuppressSelection = false; }
+        Mapping.Reload();
+        UpdateAutoHeightScale();
+        OnPropertyChanged(nameof(HeightScaleAuto));
+        OnPropertyChanged(nameof(SameSkeletonInfo));
+        OnHighlightChanged();
+    }
+
+    /// <summary>Adds another source character (then load it in the Source panel); its animations can be mixed in the sequence.</summary>
+    [RelayCommand]
+    private void AddSourceCharacter()
+    {
+        Project.AddSource();
+        Sources.Add(new CharacterViewModel("Source"));
+        RefreshSourceLabels();
+        OnActiveSourceChanged();
+        MarkDirty();
+        LogInfo($"Source {Sources.Count} added: load a character for it, then add its animations to the sequence.");
+    }
+
+    /// <summary>Removes the active source character and its sequence items (clears the undo history).</summary>
+    [RelayCommand]
+    private void RemoveSourceCharacter()
+    {
+        if (Sources.Count <= 1) { LogWarning("The project needs at least one source character."); return; }
+        int i = Project.ActiveSource;
+        string name = Sources[i].Assets?.Name ?? $"source {i + 1}";
+        int items = Project.Sequence.Count(s => !s.FromTarget && s.SourceIndex == i);
+        Project.RemoveSource(i);
+        Sources.RemoveAt(i);
+        RestoreSequence(Project.Sequence.ToList());
+        ClearUndo();
+        RefreshSourceLabels();
+        OnActiveSourceChanged();
+        MarkDirty();
+        LogInfo($"Removed {name}" + (items > 0 ? $" and its {items} sequence item(s)." : "."));
+    }
+
     public string SequenceInfo => Sequence.Count switch
     {
         0 => "Pick a source animation.",
         1 => Sequence[0].FromTarget ? "Single target animation (not retargeted)." : "Single animation.",
         _ => $"Combo of {Sequence.Count} animations" +
+             (Sequence.Select(s => s.SourceIndex).Where((_, i) => !Sequence[i].FromTarget).Distinct().Count() > 1
+                 ? $" from {Sequence.Where(s => !s.FromTarget).Select(s => s.SourceIndex).Distinct().Count()} source characters" : "") +
              (Sequence.Any(s => s.FromTarget) ? $" ({Sequence.Count(s => s.FromTarget)} from the target, played as is)." : "."),
     };
 
@@ -499,9 +594,9 @@ public sealed partial class MainViewModel : ObservableObject
         p.Retarget ??= new RetargetSettings();
         p.Export ??= new ExportOptions();
 
-        Source.Path = p.SourcePath;
-        Source.CompendiumPath = p.SourceCompendium;
-        Source.Assets = p.Source;
+        var panels = p.Sources.Select(slot => new CharacterViewModel("Source") { Path = slot.Path, CompendiumPath = slot.Compendium, Assets = slot.Assets }).ToList();
+        Sources.Clear();
+        foreach (var c in panels) Sources.Add(c);
         Target.Path = p.TargetPath;
         Target.CompendiumPath = p.TargetCompendium;
         Target.Assets = p.Target;
@@ -510,7 +605,7 @@ public sealed partial class MainViewModel : ObservableObject
         Sequence.Clear();
         foreach (var s in p.Sequence) Sequence.Add(NewSequenceItem(s));
         for (int i = 0; i < Sequence.Count; i++) Sequence[i].Index = i + 1;
-        SelectedSourceAnimation = Sequence.FirstOrDefault(s => !s.FromTarget)?.Animation;
+        SelectedSourceAnimation = Sequence.FirstOrDefault(s => !s.FromTarget && s.SourceIndex == p.ActiveSource)?.Animation;
         mSuppressSelection = false;
 
         OutputPath = p.LastExportPath;
@@ -518,8 +613,9 @@ public sealed partial class MainViewModel : ObservableObject
         UpdateAutoHeightScale();
         ClearPreview("");
         OnPropertyChanged(string.Empty);   // refresh every binding (settings/export panels)
-        StartModelLoad(Source);
+        foreach (var c in Sources) StartModelLoad(c);
         StartModelLoad(Target);
+        RefreshSourceLabels();
         RequestFrameCamera?.Invoke();
         RequestRebuild();
     }

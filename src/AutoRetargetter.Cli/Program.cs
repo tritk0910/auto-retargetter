@@ -336,3 +336,161 @@ if (args.Length >= 6 && args[0] == "export")
     var fin = p.BuildFinal();
     Console.WriteLine($"{args[5]}: {r.Frames} frames, {r.Tracks} tracks, follow={p.Export.FollowRotation}, end yaw {fin.RootMotion.Samples[^1].W * 180 / MathF.PI:0.0}°");
 }
+// bones <anibnd|folder> <regex> [anim] [frame]: matching bones with parent chain, model-space position (ref pose or an animation frame) and scale.
+if (args.Length >= 3 && args[0] == "bones")
+{
+    OodleLocator.EnsureLoaded(Path.GetDirectoryName(Path.GetFullPath(args[1])));
+    var chr = CharacterAssets.Load(args[1]);
+    var s = chr.Skeleton;
+    var rx = new System.Text.RegularExpressions.Regex(args[2], System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    BoneTransform[] pose = s.ReferencePose;
+    if (args.Length >= 4)
+    {
+        var anim = chr.FindAnimation(args[3]) ?? throw new ArgumentException($"{args[3]} is not in this character's animations.");
+        var clip = chr.LoadAnimation(anim);
+        pose = clip.SamplePose(args.Length >= 5 ? float.Parse(args[4]) : 0);
+        Console.WriteLine($"{args[3]} frame {(args.Length >= 5 ? args[4] : "0")} of {clip.FrameCount}");
+    }
+    var (_, mp) = s.ToModelSpaceRT(pose);
+    for (int i = 0; i < s.BoneCount; i++)
+    {
+        if (!rx.IsMatch(s.BoneNames[i])) continue;
+        var chain = new List<string>();
+        for (int p = s.ParentIndices[i]; p >= 0 && chain.Count < 6; p = s.ParentIndices[p]) chain.Add(s.BoneNames[p]);
+        var sc = pose[i].Scale;
+        Console.WriteLine($"{i,3} {s.BoneNames[i],-22} pos=({mp[i].X:0.000},{mp[i].Y:0.000},{mp[i].Z:0.000}) local=({pose[i].Translation.X:0.000},{pose[i].Translation.Y:0.000},{pose[i].Translation.Z:0.000}) scale={sc.X:0.###} ← {string.Join(" ← ", chain)}");
+    }
+}
+// grip <source> <target> <anim> [size mode]: retarget, then compare where the left hand sits on the weapon with the source.
+if (args.Length >= 4 && args[0] == "grip")
+{
+    OodleLocator.EnsureLoaded(Path.GetDirectoryName(Path.GetFullPath(args[1])));
+    var p = new RetargetProject();
+    p.LoadSource(args[1]);
+    p.LoadTarget(args[2]);
+    p.BaseAnimation = "a000_003000";
+    if (args.Length > 4) p.Retarget.WeaponSize = Enum.Parse<WeaponSizeMode>(args[4]);
+    p.Sequence.Add(new SequenceItem { Animation = args[3] });
+    var (sl, tl) = p.WeaponLengths(0);
+    Console.WriteLine($"weapon lengths source {sl:0.000} target {tl:0.000} → scale {p.WeaponScale(0):0.000}");
+    var src = p.BuildSourceClip();
+    foreach (bool grip in new[] { false, true })
+    {
+        p.Retarget.LeftHandGrip = grip;
+        var clip = p.BuildRetargetedRaw();
+        var (ss, ts) = (src.Skeleton, clip.Skeleton);
+        int sL = ss.IndexOf("L_Hand"), sK = ss.IndexOf("R_Katana"), tL = ts.IndexOf("L_Hand"), tK = ts.IndexOf("R_Katana");
+        var sb = new System.Text.StringBuilder(grip ? "IK on : " : "IK off: ");
+        for (int f = 0; f < clip.FrameCount; f += 6)
+        {
+            var (sr, sp) = ss.ToModelSpaceRT(src.Frames[f]);
+            var (tr, tp) = ts.ToModelSpaceRT(clip.Frames[f]);
+            var a = System.Numerics.Vector3.Transform(sp[sL] - sp[sK], System.Numerics.Quaternion.Inverse(sr[sK]));
+            var b = System.Numerics.Vector3.Transform(tp[tL] - tp[tK], System.Numerics.Quaternion.Inverse(tr[tK]));
+            float radial = MathF.Sqrt(a.Y * a.Y + a.Z * a.Z);
+            sb.Append($"{f}:{(radial < 0.2f ? "*" : "")}{(a - b).Length():0.00} ");
+        }
+        Console.WriteLine(sb);
+        Console.WriteLine($"  katana scale frame 0: {clip.Frames[0][tK].Scale.X:0.000}");
+    }
+}
+// blade <anibnd> [bone]: length of the mesh skinned to the weapon bone.
+if (args.Length >= 2 && args[0] == "blade")
+{
+    OodleLocator.EnsureLoaded(Path.GetDirectoryName(Path.GetFullPath(args[1])));
+    var chr = CharacterAssets.Load(args[1]);
+    string bone = args.Length > 2 ? args[2] : WeaponFit.DefaultWeaponBone;
+    Console.WriteLine($"{chr.Name} {bone}: {WeaponFit.MeshLength(chr, bone)?.ToString("0.000") ?? "no mesh"} (model {chr.ModelPath ?? chr.ModelError})");
+}
+// hands <anibnd> <anim>: left hand ↔ right hand / katana distance per frame (two-hand grip detection).
+if (args.Length >= 3 && args[0] == "hands")
+{
+    OodleLocator.EnsureLoaded(Path.GetDirectoryName(Path.GetFullPath(args[1])));
+    var chr = CharacterAssets.Load(args[1]);
+    var clip = chr.LoadAnimation(chr.FindAnimation(args[2]) ?? throw new ArgumentException(args[2] + " not found"));
+    var sk = chr.Skeleton;
+    int l = sk.IndexOf("L_Hand"), r = sk.IndexOf("R_Hand"), k = sk.IndexOf("R_Katana");
+    var sb = new System.Text.StringBuilder();
+    for (int f = 0; f < clip.FrameCount; f += 2)
+    {
+        var (rot, pos) = sk.ToModelSpaceRT(clip.Frames[f]);
+        var inK = System.Numerics.Vector3.Transform(pos[l] - pos[k], System.Numerics.Quaternion.Inverse(rot[k]));
+        sb.Append($"{f}:{(pos[l] - pos[r]).Length():0.00}/{inK.X:0.00},{inK.Y:0.00},{inK.Z:0.00}  ");
+    }
+    Console.WriteLine(sb);
+}
+// grips <anibnd> [max]: animations where the left hand holds the katana handle (left wrist close to the handle axis).
+if (args.Length >= 2 && args[0] == "grips")
+{
+    OodleLocator.EnsureLoaded(Path.GetDirectoryName(Path.GetFullPath(args[1])));
+    var chr = CharacterAssets.Load(args[1]);
+    var sk = chr.Skeleton;
+    int l = sk.IndexOf("L_Hand"), k = sk.IndexOf("R_Katana");
+    int max = args.Length > 2 ? int.Parse(args[2]) : 400, shown = 0;
+    foreach (var a in chr.Animations.Take(max))
+    {
+        AnimationClip clip;
+        try { clip = chr.LoadAnimation(a); } catch { continue; }
+        int n = 0; float best = 9;
+        for (int f = 0; f < clip.FrameCount; f++)
+        {
+            var (rot, pos) = sk.ToModelSpaceRT(clip.Frames[f]);
+            var p = System.Numerics.Vector3.Transform(pos[l] - pos[k], System.Numerics.Quaternion.Inverse(rot[k]));
+            float radial = MathF.Sqrt(p.Y * p.Y + p.Z * p.Z);
+            if (p.X > -0.6f && p.X < 0.2f) { best = Math.Min(best, radial); if (radial < 0.15f) n++; }
+        }
+        if (n > 0 && shown++ < 25) Console.WriteLine($"{a.Name}: {n}/{clip.FrameCount} frames, closest {best:0.000}");
+    }
+}
+// scaletrack <anibnd> <regex> [anim…]: frames where the scale of matching bones changes (weapon draw / sheathe = show / hide).
+if (args.Length >= 3 && args[0] == "scaletrack")
+{
+    OodleLocator.EnsureLoaded(Path.GetDirectoryName(Path.GetFullPath(args[1])));
+    var chr = CharacterAssets.Load(args[1]);
+    var rx = new System.Text.RegularExpressions.Regex(args[2]);
+    var bones = Enumerable.Range(0, chr.Skeleton.BoneCount).Where(b => rx.IsMatch(chr.Skeleton.BoneNames[b])).ToList();
+    var anims = args.Length > 3 ? args.Skip(3).Select(a => chr.FindAnimation(a)).Where(a => a != null) : chr.Animations;
+    foreach (var a in anims)
+    {
+        AnimationClip clip;
+        try { clip = chr.LoadAnimation(a); } catch { continue; }
+        var sb = new System.Text.StringBuilder();
+        foreach (int b in bones)
+        {
+            float prev = float.NaN;
+            var parts = new List<string>();
+            for (int f = 0; f < clip.FrameCount; f++)
+            {
+                float s = clip.Frames[f][b].Scale.X;
+                if (float.IsNaN(prev) || MathF.Abs(s - prev) > 1e-4f * MathF.Max(1, MathF.Abs(prev))) parts.Add($"{f}:{s:0.####}");
+                prev = s;
+            }
+            if (parts.Count > 1 || args.Length > 3) sb.Append($"  {chr.Skeleton.BoneNames[b]} {string.Join(" ", parts)}\n");
+        }
+        if (sb.Length > 0) Console.Write($"{a.Name} ({clip.FrameCount})\n{sb}");
+    }
+}
+// drawn <source> <target> <anim>: weapon / sheathed-weapon visibility of the retargeted clip against the source.
+if (args.Length >= 4 && args[0] == "drawn")
+{
+    OodleLocator.EnsureLoaded(Path.GetDirectoryName(Path.GetFullPath(args[1])));
+    var p = new RetargetProject();
+    p.LoadSource(args[1]);
+    p.LoadTarget(args[2]);
+    p.BaseAnimation = "a000_003000";
+    p.Sequence.Add(new SequenceItem { Animation = args[3] });
+    var src = p.BuildSourceClip();
+    var clip = p.BuildRetargetedRaw();
+    string Track(AnimationClip c, int b)
+    {
+        if (b < 0) return "-";
+        float prev = float.NaN; var parts = new List<string>();
+        for (int f = 0; f < c.FrameCount; f++) { float s = c.Frames[f][b].Scale.X; if (float.IsNaN(prev) || MathF.Abs(s - prev) > 1e-4f) parts.Add($"{f}:{s:0.###}"); prev = s; }
+        return string.Join(" ", parts);
+    }
+    var w = p.Retarget.WeaponBone;
+    Console.WriteLine($"source {w}: {Track(src, src.Skeleton.IndexOf(w))}");
+    foreach (int b in WeaponFit.StorageBones(src.Skeleton, w)) Console.WriteLine($"source {src.Skeleton.BoneNames[b]}: {Track(src, b)}");
+    Console.WriteLine($"target {w}: {Track(clip, clip.Skeleton.IndexOf(w))}");
+    foreach (int b in WeaponFit.StorageBones(clip.Skeleton, w)) Console.WriteLine($"target {clip.Skeleton.BoneNames[b]}: {Track(clip, b)}");
+}

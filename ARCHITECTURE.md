@@ -35,7 +35,10 @@ FlverModel.Load(flverBytes, skeleton) = CPU mesh for preview; bone indices alrea
 * Rotation `Local` (copy parent-local rotation) is what the manual workflow produces for bones with
   matching parents (≈0.1° difference). `World` is used automatically when the mapped parents differ.
 * Translation `Target` (keep target bone lengths) for everything except the root chain (Master and its
-  direct children, e.g. foot IK targets / Root), which use `SourceScaled` (× hip-height ratio).
+  direct children, e.g. foot IK targets / Root), which use `SourceScaled` (× hip-height ratio). The
+  lengths come from the base animation's first frame when there is one: weapon bones have a meaningless
+  reference-pose offset (c7110 `R_Katana` sits 1.7 m from `R_Hand` in the reference pose; the grip offset
+  of ~0.1 m only exists in animations).
 * Unmapped target bones (weapons, wires, storage…) come from the base animation (`BasePoseMode`).
 * The manual workflow left helper bones (twist, knee, skirt…) at rest; we transfer them. Set a bone to
   `RotationMode.Base` to reproduce the old behaviour.
@@ -76,6 +79,38 @@ before. `BuildSourceClip` gives target items a stand-in on the source skeleton (
 pose, held) so the source preview stays frame-aligned. `Sequencer.Layout` / `RetargetProject.SequenceLayout`
 give each item's output frames and clip frames with the same timing as `Sequencer.Build`; the timeline
 draws one layer per item from it (trim edges, Alt = slip; the frame scale is frozen during a drag).
+
+### Several source characters (`RetargetProject.Sources`, `SequenceItem.SourceIndex`)
+A project has one or more source characters (`SourceSlot`: path, compendium, bone map, height scale). In the
+`.arproj` the first keeps the original fields (`SourcePath`, `SourceCompendium`, `BoneMap`,
+`Retarget.HeightScale`) and the others are in `ExtraSources`, so older projects load unchanged.
+`ActiveSource` is the one being edited: `Source`, `BoneMap`, `LoadSource`, `AutoMap`, `SameSkeleton` and
+the app's Source panel / Bone Mapping tab / height scale / batch export refer to it. Building uses each
+item's own source: a sequence with items of any source but the first is "mixed" (every item retargeted with
+its own character's map, then baked on the target skeleton). `BuildSourceClip(i)` gives each used source an
+aligned preview clip; the viewport draws the source of the item playing at the current frame, and picking one
+of its bones switches the mapping tab to that source. Removing a source removes its items and clears undo.
+
+### Weapon: two-hand grip and size (`WeaponFit`, `RetargetSettings.LeftHandGrip/WeaponSize`)
+`R_Katana` is a child of `R_Hand` on every sword user, so the right hand always holds it. The left hand is
+not attached: with different arm lengths it drifts off the handle. After retargeting a clip,
+`WeaponFit.ApplyLeftHandGrip` looks at the SOURCE: a frame is a grip when the left wrist is within 0.15 m
+(fading out by 0.25 m) of the weapon's X axis over the handle. The weight is closed and blurred over a few
+frames. On grip frames the target's left hand goal is the source's wrist offset in weapon space (along
+the blade × target/source weapon length incl. the weapon scale, across it × height scale), and its
+orientation relative to the weapon is the source's. Two-bone IK on the hand's parent and grandparent
+(forearm, upper arm) keeps the elbow in its current bend plane.
+
+Weapon length = extent along the longest bone-space axis of the vertices skinned (≥ 0.5) to the weapon bone
+in the character's FLVER (1st..99th percentile; c7110 1.84 m, c1310 1.68 m, c5400 1.28 m), measured once
+per character. `MatchSource` multiplies the target weapon bone's scale by source/target length (hidden stays
+hidden). The katana mesh is skinned to that bone, so the game should scale it too (not yet checked in game).
+
+Draw / sheathe (`WeaponVisibilityFromSource`, on by default): the game swaps the katana in the hand
+(`R_Katana`) and the sheathed one (c7110 `Sheath_Katana`, c5400 `Katana_Storage`; `WeaponFit.StorageBones`
+finds them by name) with scale 1 / 0.001. Scale otherwise comes from the base animation, which never
+changes, so these bones take the source's visibility instead (× the weapon scale). A source without a
+sheathed bone (c1310) gives the target's sheathed bone the opposite of its hand katana.
 
 ### Pose adjustments (`PoseAdjuster`, `RetargetProject.Adjustments`)
 Manual rotation tweaks on the retargeted clip, saved in the .arproj and applied by `BuildRetargeted`

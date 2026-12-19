@@ -341,14 +341,15 @@ public sealed partial class MainViewModel
     /// <summary>Is the bone part of the retarget (target: has a source bone; source: some target bone maps to it)?</summary>
     public bool IsMappedBone(bool isSource, int bone)
     {
-        var map = Project.BoneMap;
+        // Source side: the character drawn in the viewport, with its own bone map.
+        var map = isSource && mDisplayedSource < Project.Sources.Count ? Project.Sources[mDisplayedSource].BoneMap : Project.BoneMap;
         if (map == null) return true;
         if (!isSource)
         {
             var skel = Project.Target?.Skeleton;
             return skel == null || bone < 0 || bone >= skel.BoneCount || map[skel.BoneNames[bone]]?.IsMapped == true;
         }
-        var src = Project.Source?.Skeleton;
+        var src = Project.GetSource(mDisplayedSource)?.Skeleton;
         if (src == null || bone < 0 || bone >= src.BoneCount) return false;
         var name = src.BoneNames[bone];
         return map.Entries.Any(e => e.SourceBone == name);
@@ -373,6 +374,8 @@ public sealed partial class MainViewModel
         BoneRowViewModel row;
         if (isSource)
         {
+            // A bone of another source character than the one being edited: switch the mapping tab to it.
+            if (mDisplayedSource != Project.ActiveSource && mDisplayedSource < Sources.Count) ActiveSourceIndex = mDisplayedSource;
             var skel = Project.Source?.Skeleton;
             if (skel == null || bone < 0 || bone >= skel.BoneCount) return;
             var name = skel.BoneNames[bone];

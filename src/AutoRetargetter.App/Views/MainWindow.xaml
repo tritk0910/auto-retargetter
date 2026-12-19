@@ -11,6 +11,7 @@
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolVis" />
         <ctl:InverseBoolConverter x:Key="InverseBool" />
+        <ctl:NotNullConverter x:Key="NotNull" />
         <ctl:EnumIsConverter x:Key="EnumIs" />
 
         <Style x:Key="ViewToggle" TargetType="ToggleButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
@@ -156,6 +157,15 @@
                     <!-- Source -->
                     <Expander Header="Source character" IsExpanded="True" AllowDrop="True" Drop="Source_Drop">
                         <StackPanel>
+                            <DockPanel Margin="0,0,0,4">
+                                <Button DockPanel.Dock="Right" Content="−" Command="{Binding RemoveSourceCharacterCommand}" Margin="3,0,0,0" Width="24"
+                                        ToolTip="Remove this source character (and its animations from the sequence)" />
+                                <Button DockPanel.Dock="Right" Content="+ Source" Command="{Binding AddSourceCharacterCommand}" Margin="3,0,0,0"
+                                        ToolTip="Add another source character: a combo can mix animations of several characters, each with its own bone map" />
+                                <TextBlock Text="Character" Style="{StaticResource Label}" />
+                                <ComboBox ItemsSource="{Binding SourceLabels}" SelectedIndex="{Binding ActiveSourceIndex}" FontFamily="Consolas"
+                                          ToolTip="Source character being edited: this panel, its animation list, the Bone Mapping tab and the height scale" />
+                            </DockPanel>
                             <TextBlock Text="anibnd.dcx (preferred), chrbnd.dcx, folder of .hkx or skeleton.hkx" Style="{StaticResource Dim}" Margin="0,0,0,3" />
                             <DockPanel Margin="0,0,0,3">
                                 <Button DockPanel.Dock="Right" Content="Folder…" Click="BrowseSourceFolder_Click" Margin="3,0,0,0" />
@@ -247,18 +257,13 @@
                                 </DataGrid.Resources>
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="#" Binding="{Binding Index}" IsReadOnly="True" Width="22" />
-                                    <DataGridTemplateColumn Header="From" Width="62">
-                                        <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                                            <ComboBox ItemsSource="{x:Static vm:SequenceItemViewModel.Sides}" SelectedItem="{Binding Side, UpdateSourceTrigger=PropertyChanged}" MinHeight="18" Padding="3,0,16,0"
-                                                      ToolTip="Source = retargeted source animation · Target = the target character's own animation (played as is)" />
-                                        </DataTemplate></DataGridTemplateColumn.CellTemplate>
-                                    </DataGridTemplateColumn>
-                                    <DataGridTextColumn Header="Animation" Binding="{Binding Animation, UpdateSourceTrigger=LostFocus}" Width="*" FontFamily="Consolas" />
-                                    <DataGridTemplateColumn Header="Start" Width="42"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding StartFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="End" Width="42"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding EndFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                    <DataGridTextColumn Header="" Binding="{Binding Tag}" IsReadOnly="True" Width="26" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource DimTextBrush}" />
+                                    <DataGridTextColumn Header="Animation" Binding="{Binding Animation, UpdateSourceTrigger=LostFocus}" Width="*" MinWidth="80" FontFamily="Consolas" />
+                                    <DataGridTemplateColumn Header="Start" Width="40"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding StartFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="End" Width="40"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding EndFrame, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                     <DataGridTemplateColumn Header="Blend" Width="40"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" Text="{Binding BlendFrames, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
-                                    <DataGridTemplateColumn Header="Wt" Width="36"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="0.05" ctl:NumberScrub.Minimum="0" ctl:NumberScrub.Maximum="1" Text="{Binding Weight, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
-                                    <DataGridCheckBoxColumn Header="Loop" Binding="{Binding IsLoop, UpdateSourceTrigger=PropertyChanged}" Width="36" />
+                                    <DataGridTemplateColumn Header="Wt" Width="32"><DataGridTemplateColumn.CellTemplate><DataTemplate><TextBox Style="{StaticResource ScrubCell}" ctl:NumberScrub.Step="0.05" ctl:NumberScrub.Minimum="0" ctl:NumberScrub.Maximum="1" Text="{Binding Weight, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" /></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                    <DataGridCheckBoxColumn Header="Loop" Binding="{Binding IsLoop, UpdateSourceTrigger=PropertyChanged}" Width="34" />
                                 </DataGrid.Columns>
                             </DataGrid>
                             <WrapPanel Margin="0,4,0,0">
@@ -268,6 +273,11 @@
                                 <Button Content="▼" Command="{Binding MoveSequenceItemDownCommand}" ToolTip="Move down" />
                                 <Button Content="Clear" Command="{Binding ClearSequenceCommand}" />
                             </WrapPanel>
+                            <DockPanel Margin="0,4,0,0" IsEnabled="{Binding SelectedSequenceItem, Converter={StaticResource NotNull}}">
+                                <TextBlock Text="From" Style="{StaticResource Label}" />
+                                <ComboBox ItemsSource="{Binding FromChoices}" SelectedItem="{Binding SelectedSequenceItem.From, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas"
+                                          ToolTip="Character of the selected item: a source character (retargeted with its own bone map) or Target (the target's own animation, played as is)" />
+                            </DockPanel>
                             <DockPanel Margin="0,4,0,0">
                                 <Button DockPanel.Dock="Right" Content="Add target anim" Command="{Binding AddTargetToSequenceCommand}" Margin="4,0,0,0"
                                         ToolTip="Append an animation of the TARGET character, played as is (not retargeted), e.g. to mix Isshin's own moves into a retargeted combo" />
@@ -279,7 +289,7 @@
                                 <ComboBox ItemsSource="{x:Static vm:MainViewModel.BlendCurves}" SelectedItem="{Binding BlendCurve}" />
                             </DockPanel>
                             <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,4,0,0"
-                                       Text="From: Source = retargeted, Target = the target's own animation (not retargeted). Start/End = frames of that animation; drag a number left/right to change it, or drag the layer edges on the timeline. Blend = cross-fade frames into this entry (ignored for the first). Weight = final blend weight against the previous entry." />
+                                       Text="S1/S2… = source character (retargeted with its own bone map; + Source adds more), T = the target's own animation (not retargeted); change it with From. Start/End = frames of that animation; drag a number left/right to change it, or drag the layer edges on the timeline. Blend = cross-fade frames into this entry (ignored for the first). Weight = final blend weight against the previous entry." />
                         </StackPanel>
                     </Expander>
                 </StackPanel>
@@ -541,6 +551,33 @@
                                       ToolTip="Off (recommended): bone scale comes from the target's base animation, so weapons the game hides with scale 0.001 (yari, katana storage, gun…) stay hidden. Bones hidden in the base animation are never un-hidden, even when this is on." />
                             <CheckBox Content="Pass through when both characters share the same skeleton" IsChecked="{Binding PassThroughSameSkeleton}" />
                             <TextBlock Text="{Binding SameSkeletonInfo}" Style="{StaticResource Dim}" Margin="0,2,0,0" />
+
+                            <TextBlock Text="Weapon" Style="{StaticResource Header}" Margin="0,12,0,3" />
+                            <CheckBox Content="Left hand grips the handle (two-hand IK)" IsChecked="{Binding LeftHandGrip}"
+                                      ToolTip="Where the source holds the weapon with both hands, the target's left hand is put at the same place on the handle (and turned the same way), by IK on the upper arm and forearm. Fades in and out over a few frames." />
+                            <CheckBox Content="Draw / sheathe follows the source" IsChecked="{Binding WeaponVisibilityFromSource}" Margin="0,3,0,0"
+                                      ToolTip="The game shows and hides the katana with bone scale (1 / 0.001): in the hand (R_Katana) or sheathed (Sheath_Katana, Katana_Storage). On: the target's katana is drawn and sheathed when the source's is. Off: visibility comes from the base animation." />
+                            <Grid Margin="0,4,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="90" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition />
+                                    <RowDefinition />
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="Size" Style="{StaticResource Label}" />
+                                <ComboBox Grid.Column="1" ItemsSource="{x:Static vm:MainViewModel.WeaponSizeModes}" SelectedItem="{Binding WeaponSize}"
+                                          ToolTip="Keep: the target's own weapon · MatchSource: scale it to the length of the source character's weapon (measured on both models) · Custom: your own scale" />
+                                <TextBox Grid.Column="2" Width="60" Margin="6,0,0,0" ctl:NumberScrub.Step="0.01" ctl:NumberScrub.Minimum="0.05"
+                                         Text="{Binding WeaponScale, UpdateSourceTrigger=LostFocus, StringFormat=0.###}" IsEnabled="{Binding IsWeaponScaleCustom}"
+                                         ToolTip="Scale of the weapon bone (its mesh and child bones follow; the game uses bone scale too)" />
+                                <TextBlock Grid.Row="1" Text="Bone" Style="{StaticResource Label}" Margin="0,3,6,0" />
+                                <ComboBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,3,0,0" IsEditable="True" FontFamily="Consolas" MaxDropDownHeight="400"
+                                          ItemsSource="{Binding TargetBoneNames}" Text="{Binding WeaponBone, UpdateSourceTrigger=LostFocus}" />
+                            </Grid>
+                            <TextBlock Text="{Binding WeaponInfo}" Style="{StaticResource Dim}" TextWrapping="Wrap" Margin="0,3,0,0" />
 
                             <TextBlock Text="Base animation (target)" Style="{StaticResource Header}" Margin="0,12,0,3" />
                             <Grid>

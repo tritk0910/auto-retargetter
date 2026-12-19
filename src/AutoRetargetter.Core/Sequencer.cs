@@ -42,6 +42,8 @@ public sealed class SequenceSegment
 
     /// <summary>Output frame at which clip frame <paramref name="clipFrame"/> plays (also outside the played part).</summary>
     public float OutputFrame(float clipFrame) => Start + (clipFrame - ClipStart) * Scale;
+    /// <summary>Clip frame playing at output frame <paramref name="outputFrame"/>.</summary>
+    public float ClipFrame(float outputFrame) => ClipStart + (outputFrame - Start) / Math.Max(1e-6f, Scale);
 }
 
 public static class Sequencer

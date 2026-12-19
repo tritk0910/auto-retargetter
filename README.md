@@ -15,11 +15,18 @@ meshes side by side, and writes a `.hkx` you can drop straight into the target's
   where the parents differ). Bone lengths are the target's own; the root chain is scaled by the
   hip-height ratio. Unmapped bones (weapons, wires, storage) come from a base animation of the target.
 - **Weapon visibility is kept.** Props that FromSoftware hides with scale 0.001 / 0.0001 stay hidden.
+- **Draw and sheathe.** The target's katana is drawn and sheathed when the source's is (the hand katana
+  and the sheathed one, e.g. `Sheath_Katana` / `Katana_Storage`, swap visibility like in the source).
+- **Two-hand grip.** Where the source holds the katana with both hands, the target's left hand is put on
+  the handle by arm IK (upper arm + forearm, elbow kept on its side), fading in and out.
+- **Weapon size.** Keep the target's katana, scale it to the source's katana (lengths measured on both
+  models), or use your own scale.
 - **Root motion.** Choose keep, extract from a bone, bake into the root, or remove. **Follow rotation**
   moves the Master bone's turn into the root motion yaw, so cameras that follow root motion rotate
   (for example in Souls AI Studio).
-- **Mix source and target animations.** A combo can also play the target character's own animations
-  as they are, between retargeted ones.
+- **Mix characters.** A combo can mix animations of several source characters (e.g. c1310 and c5400 onto
+  c7110), each retargeted with its own bone map, plus the target character's own animations played as
+  they are.
 - **After Effects style editing.** Every sequence item is a timeline layer: drag its edges to trim,
   Alt+drag to slip. Drag any number field left/right to change it.
 - **Combo sequences.** Chain several animations, each with its own start/end frame, blend frames and
@@ -42,6 +49,17 @@ meshes side by side, and writes a `.hkx` you can drop straight into the target's
   from the game's `chr` folder. Extracted files work too.
 
 ## Build & run
+
+On Windows, double-click `build.bat`: it builds into `out\app` and starts the app. From PowerShell:
+
+```powershell
+.\build.ps1              # build into out\app
+.\build.ps1 -Run         # build and start
+.\build.ps1 -Test        # run the unit tests first
+.\build.ps1 -Zip 0.3.0   # also package out\AutoRetargetter-v0.3.0-win-x64.zip
+```
+
+Or with the .NET CLI:
 
 ```bash
 dotnet build AutoRetargetter.sln -c Release

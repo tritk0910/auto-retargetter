@@ -9,7 +9,8 @@ namespace AutoRetargetter.App.Services;
 
 /// <summary>
 /// Headless end-to-end check through the same view-models the UI uses:
-/// <c>--selftest &lt;source&gt; &lt;target&gt; &lt;anim&gt; &lt;baseAnim&gt; &lt;out.hkx&gt; [--png out.png]</c>.
+/// <c>--selftest &lt;source&gt; &lt;target&gt; &lt;anim&gt; &lt;baseAnim&gt; &lt;out.hkx&gt; [--png out.png] [--ui window.png]</c>.
+/// <c>--ui</c> also builds the real main window off screen (XAML + bindings) on the project with two sources.
 /// </summary>
 public static class SelfTest
 {
@@ -17,11 +18,12 @@ public static class SelfTest
 
     public static int Run(string[] args)
     {
-        string png = null;
+        string png = null, ui = null;
         var pos = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i].Equals("--png", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) png = args[++i];
+            else if (args[i].Equals("--ui", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) ui = args[++i];
             else pos.Add(args[i]);
         }
         if (pos.Count < 5)
@@ -76,13 +78,118 @@ public static class SelfTest
         {
             Fail("unhandled: " + ex);
         }
+        if (ui != null)
+        {
+            try { MainWindowCheck(ui, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(pos[4])), "two_sources.arproj")); }
+            catch (Exception ex) { Fail("main window: " + ex); }
+        }
 
         Console.WriteLine($"[selftest] {(sFailures == 0 ? "PASS" : $"FAIL ({sFailures} failures)")} in {total.ElapsedMilliseconds} ms");
         return sFailures == 0 ? 0 : 1;
     }
 
     private static void Step(string s) => Console.WriteLine($"[selftest] --- {s}");
+    /// <summary>Collects WPF binding errors.</summary>
+    private sealed class BindingErrors : TraceListener
+    {
+        public readonly List<string> Lines = new();
+        private string mPartial = "";
+        public override void Write(string message) => mPartial += message;
+        public override void WriteLine(string message) { Lines.Add(mPartial + message); mPartial = ""; }
+    }
+
+    /// <summary>Runs <paramref name="t"/> while pumping the WPF dispatcher (continuations post back to it).</summary>
+    private static T Pump<T>(Task<T> t)
+    {
+        var frame = new System.Windows.Threading.DispatcherFrame();
+        t.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+        System.Windows.Threading.Dispatcher.PushFrame(frame);
+        return t.GetAwaiter().GetResult();
+    }
+
+    private static void Pump(Task t) => Pump(t.ContinueWith(x => { x.GetAwaiter().GetResult(); return 0; }, TaskScheduler.Default));
+
+    private static void DoEvents(int ms = 300)
+    {
+        var until = DateTime.UtcNow.AddMilliseconds(ms);
+        while (DateTime.UtcNow < until) Pump(Task.Delay(30));
+    }
+
+    /// <summary>The real main window, off screen: XAML loads, no binding errors, multi-source UI, screenshot.</summary>
+    private static void MainWindowCheck(string png, string project)
+    {
+        Step("main window (XAML + bindings)");
+        var errors = new BindingErrors();
+        System.Diagnostics.PresentationTraceSources.Refresh();
+        System.Diagnostics.PresentationTraceSources.DataBindingSource.Listeners.Add(errors);
+        System.Diagnostics.PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
+        if (System.Windows.Application.Current == null)
+        {
+            var app = new App();
+            app.InitializeComponent();   // theme resources
+        }
+        System.Threading.SynchronizationContext.SetSynchronizationContext(
+            new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+        var settings = new AppSettings();   // never saved: the window is hidden, not closed
+        settings.ApplyOodle();
+        var w = new Views.MainWindow(settings)
+        {
+            WindowStartupLocation = System.Windows.WindowStartupLocation.Manual,
+            Left = -32000, Top = -32000, Width = 1600, Height = 960, ShowActivated = false, ShowInTaskbar = false,
+        };
+        w.Show();
+        DoEvents();
+        var vm = w.Vm;
+        vm.AutoRebuild = false;
+        if (File.Exists(project))
+        {
+            Check(Pump(vm.OpenProjectAsync(project)), "opened " + Path.GetFileName(project));
+            Pump(vm.RebuildPreviewAsync());
+            vm.ActiveSourceIndex = 1;
+            vm.SelectedSequenceItem = vm.Sequence.LastOrDefault();
+            vm.CurrentFrame = vm.Segments.Count > 1 ? (vm.Segments[1].Start + vm.Segments[1].End) / 2 : 0;
+            DoEvents(800);
+            Check(vm.Sources.Count == 2 && vm.Source.Assets == vm.Project.Sources[1].Assets, $"Source panel shows source 2 ({vm.Source.Info})");
+        }
+        else Console.WriteLine("[selftest] (no two-source project: window shown empty)");
+        w.UpdateLayout();
+        if (w.Content is System.Windows.FrameworkElement root && root.ActualWidth > 0)
+        {
+            void Save(string file)
+            {
+                var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)root.ActualWidth, (int)root.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                bmp.Render(root);
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file)));
+                using (var fs = File.Create(file)) enc.Save(fs);
+                Console.WriteLine($"[selftest] window PNG: {Path.GetFullPath(file)}");
+            }
+            Save(png);
+            // Second shot with the Retarget tab open (weapon settings).
+            var tab = FindTab(root, "Retarget");
+            if (tab != null)
+            {
+                tab.IsSelected = true;
+                DoEvents(800);
+                w.UpdateLayout();
+                Save(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(png)), Path.GetFileNameWithoutExtension(png) + "_retarget.png"));
+            }
+        }
+        foreach (var e in errors.Lines.Take(10)) Console.WriteLine("[selftest]   binding: " + e);
+        Check(errors.Lines.Count == 0, $"no binding errors ({errors.Lines.Count})");
+        w.Hide();
+    }
+
     private static void Fail(string s) { sFailures++; Console.WriteLine($"[selftest] FAIL: {s}"); }
+    private static System.Windows.Controls.TabItem FindTab(System.Windows.DependencyObject d, string header)
+    {
+        if (d is System.Windows.Controls.TabItem t && Equals(t.Header, header)) return t;
+        foreach (var c in System.Windows.LogicalTreeHelper.GetChildren(d).OfType<System.Windows.DependencyObject>())
+            if (FindTab(c, header) is { } r) return r;
+        return null;
+    }
+
     private static void Check(bool ok, string what) { if (ok) Console.WriteLine($"[selftest] ok: {what}"); else Fail(what); }
 
     private static async Task RunAsync(MainViewModel vm, string src, string tgt, string anim, string baseAnim, string outPath)
@@ -226,8 +333,9 @@ public static class SelfTest
                 Check(vm.AdjustBone != null && vm.Mapping.SelectedRow?.Index == pb, $"mapping row selected: {vm.AdjustBone}");
             }
             // Clicking the middle of dense joint clusters selects their parent-most bone.
-            foreach (var (cluster, expected) in new[] { ("Face_Root", new[] { "Head", "Face_Root" }), ("R_Hand", new[] { "R_Hand" }), ("L_Hand", new[] { "L_Hand" }) })
+            foreach (var (cluster, expected0) in new[] { ("Face_Root", new[] { "Head", "Face_Root" }), ("R_Hand", new[] { "R_Hand" }), ("L_Hand", new[] { "L_Hand" }) })
             {
+                var expected = expected0;
                 int root = tgtCh.Skeleton.IndexOf(cluster);
                 if (root < 0) continue;
                 var pts = Enumerable.Range(0, tgtCh.Skeleton.BoneCount)
@@ -236,6 +344,11 @@ public static class SelfTest
                 var centre = new Vector2(pts.Average(q => q.X), pts.Average(q => q.Y));
                 var hits = ViewportPicker.PickAll(sc, W, H, centre, mapped: (c, b) => vm.IsMappedBone(c.IsSource, b));
                 var names = hits.Take(4).Select(x => x.Character.Skeleton.BoneNames[x.Bone]).ToList();
+                // With a two-hand grip both hands overlap on screen: either hand is a fair pick.
+                var lh = ViewportPicker.Project(ViewportPicker.BoneWorld(tgtCh, tgtCh.Skeleton.IndexOf("L_Hand")), vp, W, H);
+                var rh = ViewportPicker.Project(ViewportPicker.BoneWorld(tgtCh, tgtCh.Skeleton.IndexOf("R_Hand")), vp, W, H);
+                if (cluster.EndsWith("_Hand") && lh is Vector3 l3 && rh is Vector3 r3 && Vector2.Distance(new(l3.X, l3.Y), new(r3.X, r3.Y)) < 40)
+                    expected = new[] { "L_Hand", "R_Hand" };
                 Check(names.Count > 0 && expected.Contains(names[0]), $"click on the {cluster} cluster ({pts.Count} joints) picks {string.Join(" → ", names)}");
             }
             static bool IsDescendant(Skeleton s, int b, int ancestor)
@@ -377,6 +490,29 @@ public static class SelfTest
         await vm.RebuildPreviewAsync();
         Check(vm.Sequence.Count == 1 && vm.Segments.Count == 1, "back to single animation");
 
+        Step("weapon size + left hand grip");
+        {
+            for (int i = 0; i < 300 && !vm.WeaponInfo.Contains("source"); i++) await Task.Delay(20);
+            Check(vm.WeaponInfo.Contains("source"), $"weapon info: {vm.WeaponInfo}");
+            int k = vm.Project.Target.Skeleton.IndexOf(vm.WeaponBone);
+            vm.ClearUndo();
+            vm.WeaponSize = WeaponSizeMode.MatchSource;
+            await vm.RebuildPreviewAsync();
+            float expected = vm.Project.WeaponScale(vm.Project.ActiveSource);
+            Check(k < 0 || vm.RetargetedClip.Frames.Any(f => MathF.Abs(f[k].Scale.X - expected) < 1e-3f), $"MatchSource scales {vm.WeaponBone} ×{expected:0.###}");
+            for (int i = 0; i < 100 && MathF.Abs(vm.WeaponScale - expected) > 1e-4f; i++) await Task.Delay(20);
+            Check(MathF.Abs(vm.WeaponScale - expected) < 1e-4f && !vm.IsWeaponScaleCustom, $"scale field shows ×{vm.WeaponScale:0.###} (read-only)");
+            vm.WeaponSize = WeaponSizeMode.Custom;
+            Check(vm.IsWeaponScaleCustom && MathF.Abs(vm.WeaponScale - expected) < 1e-4f, "Custom starts from the scale in use");
+            vm.Undo(); vm.Undo();
+            Check(vm.WeaponSize == WeaponSizeMode.Keep, "undo restores Keep");
+            vm.LeftHandGrip = false;
+            Check(!vm.Project.Retarget.LeftHandGrip, "grip IK off");
+            vm.Undo();
+            Check(vm.Project.Retarget.LeftHandGrip, "undo turns it back on");
+            await vm.RebuildPreviewAsync();
+        }
+
         Step("picking another animation restarts from its first frame");
         {
             var other2 = vm.Source.AllAnimations.FirstOrDefault(a => !a.Equals(anim, StringComparison.OrdinalIgnoreCase)) ?? anim;
@@ -472,6 +608,70 @@ public static class SelfTest
             vm.RemoveSequenceItemCommand.Execute(null);
             await vm.RebuildPreviewAsync();
             Check(vm.Sequence.Count == 1 && !vm.Sequence[0].FromTarget && vm.Sequence[0].Model.StartFrame == 0, "back to the single source animation");
+        }
+
+        Step("several source characters");
+        {
+            // A second source character next to the source file (e.g. chr\c1310.anibnd.dcx).
+            var dir = Path.GetDirectoryName(Path.GetFullPath(src));
+            var second = new[] { "c1310", "c1000", "c1010" }.Select(c => Path.Combine(dir, c + ".anibnd.dcx")).FirstOrDefault(File.Exists);
+            if (second == null) Console.WriteLine("[selftest] skipped: no second character found next to the source");
+            else
+            {
+                vm.ClearUndo();
+                vm.AddSourceCharacterCommand.Execute(null);
+                Check(vm.Sources.Count == 2 && vm.ActiveSourceIndex == 1 && !vm.Source.IsLoaded, "added an empty source 2 (active)");
+                Check(await vm.LoadCharacterAsync(true, second), $"source 2 loaded: {vm.Source.Info}");
+                if (vm.Source.ModelTask != null) await vm.Source.ModelTask;
+                var anim2 = vm.Source.AllAnimations.FirstOrDefault(a => a.StartsWith("a000_003", StringComparison.OrdinalIgnoreCase)) ?? vm.Source.AllAnimations.First();
+                Check(vm.Mapping.Rows.Count == vm.Project.Target.Skeleton.BoneCount && vm.Mapping.SourceBones.Count == vm.Project.Sources[1].Assets.Skeleton.BoneCount,
+                    $"Bone Mapping shows source 2's map ({vm.Mapping.Summary})");
+                vm.AddToSequenceCommand.Execute(new List<string> { anim2 });
+                await vm.RebuildPreviewAsync();
+                var segs = vm.Segments;
+                Check(segs.Count == 2 && segs[0].Tag == "S1" && segs[1].Tag == "S2" && vm.Sequence[1].From == vm.Project.Sources[1].Assets.Name,
+                    "sequence: " + string.Join(", ", segs.Select(x => $"[{x.Tag} {x.Label} {x.Start:0}-{x.End:0}]")));
+                Check(vm.FrameCount == (int)MathF.Round(segs[^1].End) + 1, $"{vm.FrameCount} frames");
+
+                // The viewport shows the character whose animation plays.
+                var sc = new ViewportScene();
+                vm.CurrentFrame = (segs[1].Start + segs[1].End) / 2;
+                vm.FillScene(sc);
+                var shown = sc.Characters.FirstOrDefault(c => c.IsSource);
+                Check(vm.DisplayedSource == 1 && shown?.Skeleton == vm.Project.Sources[1].Assets.Skeleton && shown?.Model != null,
+                    $"frame {vm.CurrentFrame:0}: viewport shows source 2 ({vm.Project.Sources[1].Assets.Name}, model {(shown?.Model != null ? "yes" : "no")})");
+                Check(vm.SourceClip?.FrameCount == vm.FrameCount, "its preview clip is aligned");
+                vm.CurrentFrame = segs[0].End / 2;
+                vm.FillScene(sc = new ViewportScene());
+                Check(vm.DisplayedSource == 0, $"frame {vm.CurrentFrame:0}: viewport shows source 1");
+
+                // Each source keeps its own bone map; editing one is undoable.
+                vm.ActiveSourceIndex = 1;
+                var row = vm.Mapping.Rows.First(r => r.Entry.IsMapped);
+                string before = row.Entry.SourceBone;
+                row.SourceBone = BoneRowViewModel.None;
+                vm.ActiveSourceIndex = 0;
+                Check(vm.Project.BoneMap[row.TargetBone]?.SourceBone != null, $"source 1's map is untouched ({row.TargetBone})");
+                vm.Undo();
+                Check(vm.Project.Sources[1].BoneMap[row.TargetBone].SourceBone == before, $"undo restores source 2's {row.TargetBone} → {before}");
+
+                // Save / open keeps both characters.
+                var proj2 = Path.Combine(dir2(outPath), "two_sources.arproj");
+                Check(vm.SaveProject(proj2), "saved " + proj2);
+                var vm3 = new MainViewModel(new AppSettings()) { AutoRebuild = false };
+                Check(await vm3.OpenProjectAsync(proj2), "re-opened");
+                await vm3.RebuildPreviewAsync();
+                Check(vm3.Sources.Count == 2 && vm3.Sources[1].IsLoaded && vm3.Sequence.Count == 2 && vm3.Sequence[1].SourceIndex == 1 && vm3.FrameCount == vm.FrameCount,
+                    $"re-opened: {vm3.Sources.Count} sources, {vm3.Sequence.Count} items, {vm3.FrameCount} frames");
+
+                // Remove source 2: its items go too.
+                vm.ActiveSourceIndex = 1;
+                vm.RemoveSourceCharacterCommand.Execute(null);
+                await vm.RebuildPreviewAsync();
+                Check(vm.Sources.Count == 1 && vm.Sequence.Count == 1 && vm.ActiveSourceIndex == 0 && vm.Segments.Count == 1, "removed source 2 and its animation");
+            }
+
+            static string dir2(string o) { var d = Path.GetDirectoryName(Path.GetFullPath(o)); Directory.CreateDirectory(d); return d; }
         }
 
         Step("export");

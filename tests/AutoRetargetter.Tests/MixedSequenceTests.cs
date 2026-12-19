@@ -87,4 +87,102 @@ public class MixedSequenceTests
         Assert.Equal(-20, layout[0].OutputFrame(0), 3);
         Assert.Equal(layout[0].ClipFrames - 1 - 20, layout[0].OutputFrame(layout[0].ClipFrames - 1), 3);
     }
+
+    // ------------------------------------------------------------------ several source characters
+
+    /// <summary>Genichiro as source 1, Isshin as source 2 (same skeleton as the target: passed through).</summary>
+    private static RetargetProject TwoSources(params SequenceItem[] items)
+    {
+        var p = Project(items);
+        p.AddSource();
+        p.LoadSource(Data.IsshinDir);
+        p.ActiveSource = 0;
+        return p;
+    }
+
+    [DataFact]
+    public void ItemsOfTwoSourceCharactersUseTheirOwnBoneMap()
+    {
+        var p = TwoSources(
+            new SequenceItem { Animation = "a000_003026", StartFrame = 0, EndFrame = 60 },
+            new SequenceItem { Animation = "a000_003090", SourceIndex = 1, StartFrame = 10, EndFrame = 70, BlendFrames = 0 });
+        Assert.Equal(2, p.Sources.Count);
+        Assert.NotNull(p.Sources[0].BoneMap);
+        Assert.NotNull(p.Sources[1].BoneMap);
+        Assert.NotSame(p.Sources[0].BoneMap, p.Sources[1].BoneMap);
+        Assert.Equal("c7110", p.Sources[0].Assets.Name.Substring(0, 5), StringComparer.OrdinalIgnoreCase);
+        Assert.True(p.IsMixed);
+
+        var clip = p.BuildRetargetedRaw();
+        var seg = p.SequenceLayout()[1];
+        Assert.Equal((int)MathF.Round(seg.End) + 1, clip.FrameCount);
+        // Source 2 has the target's skeleton: its frames come through unchanged.
+        var own = p.GetClip(p.Sources[1].Assets, "a000_003090");
+        for (int f = (int)seg.Start + 1; f < (int)seg.End; f++)
+        {
+            var (rot, pos) = MathUtil.LocalDiff(clip.Frames[f], own.SamplePose(seg.ClipFrame(f)));
+            Assert.True(rot < 0.01f && pos < 1e-4f, $"frame {f}: {rot}° {pos}");
+        }
+        // Each source character gets an aligned preview clip on its own skeleton.
+        foreach (int i in p.UsedSources)
+        {
+            var c = p.BuildSourceClip(i);
+            Assert.Equal(clip.FrameCount, c.FrameCount);
+            Assert.Same(p.Sources[i].Assets.Skeleton, c.Skeleton);
+        }
+    }
+
+    [DataFact]
+    public void ProjectWithTwoSourcesRoundTrips()
+    {
+        var p = TwoSources(
+            new SequenceItem { Animation = "a000_003026" },
+            new SequenceItem { Animation = "a000_003090", SourceIndex = 1 });
+        p.SetHeightScale(1, 0.9f);
+        p.Sources[1].BoneMap["Head"].Match = MatchKind.Manual;
+        var path = Data.TempFile(".arproj");
+        p.Save(path);
+        var errors = new List<string>();
+        var q = RetargetProject.Load(path, errors);
+        Assert.Empty(errors);
+        Assert.Equal(2, q.Sources.Count);
+        Assert.Equal(p.Sources[1].Path, q.Sources[1].Path);
+        Assert.NotNull(q.Sources[1].Assets);
+        Assert.Equal(0.9f, q.GetHeightScale(1));
+        Assert.Equal(MatchKind.Manual, q.Sources[1].BoneMap["Head"].Match);
+        Assert.Equal(p.Sources[0].BoneMap.Entries.Count, q.Sources[0].BoneMap.Entries.Count);
+        Assert.Equal(1, q.Sequence[1].SourceIndex);
+        Assert.Equal(p.BuildRetargetedRaw().FrameCount, q.BuildRetargetedRaw().FrameCount);
+    }
+
+    [Fact]
+    public void OlderProjectFileHasOneSource()
+    {
+        var path = Data.TempFile(".arproj");
+        File.WriteAllText(path, """{ "FormatVersion": 1, "SourcePath": null, "Sequence": [ { "Animation": "a000_003000" } ], "BoneMap": null }""");
+        var q = RetargetProject.Load(path);
+        Assert.Single(q.Sources);
+        Assert.Equal(0, q.Sequence[0].SourceIndex);
+        Assert.Empty(q.ExtraSources);
+    }
+
+    [Fact]
+    public void RemovingASourceDropsItsItemsAndShiftsTheOthers()
+    {
+        var p = new RetargetProject();
+        p.AddSource();
+        p.AddSource();
+        p.Sequence.AddRange(new[]
+        {
+            new SequenceItem { Animation = "a", SourceIndex = 0 },
+            new SequenceItem { Animation = "b", SourceIndex = 1 },
+            new SequenceItem { Animation = "c", SourceIndex = 2 },
+            new SequenceItem { Animation = "t", FromTarget = true },
+        });
+        p.RemoveSource(1);
+        Assert.Equal(2, p.Sources.Count);
+        Assert.Equal(new[] { "a", "c", "t" }, p.Sequence.Select(s => s.Animation));
+        Assert.Equal(1, p.Sequence[1].SourceIndex);
+        Assert.Equal(1, p.ActiveSource);
+    }
 }

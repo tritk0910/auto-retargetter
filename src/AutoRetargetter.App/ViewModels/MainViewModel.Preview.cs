@@ -17,6 +17,10 @@ public sealed class TimelineSegment
     public int Index;
     /// <summary>Target character animation (not retargeted).</summary>
     public bool FromTarget;
+    /// <summary>Source character of the item (when not <see cref="FromTarget"/>).</summary>
+    public int SourceIndex;
+    /// <summary>Short label of the character: "T", "S" or "S2"… when there are several sources.</summary>
+    public string Tag = "S";
     /// <summary>Clip frames played (ClipStart at Start, ClipEnd at End), clip length, output frames per clip frame.</summary>
     public float ClipStart, ClipEnd;
     public int ClipFrames;
@@ -30,7 +34,8 @@ public sealed partial class MainViewModel
 {
     private sealed class PreviewResult
     {
-        public AnimationClip SourceClip, RetargetedRaw, Retargeted, Final;
+        public Dictionary<int, AnimationClip> SourceClips = new();
+        public AnimationClip RetargetedRaw, Retargeted, Final;
         public string AdjustmentsKey;
         public string Error, FinalError;
         public List<TimelineSegment> Segments = new();
@@ -44,9 +49,31 @@ public sealed partial class MainViewModel
     /// <summary>Animation (sequence) the export range was last set for.</summary>
     private string mRangeClipKey;
     private string mLastPreviewError;
-    private AnimationClip mSourceClip, mRetargeted, mFinal;
+    private AnimationClip mRetargeted, mFinal;
+    /// <summary>The sequence as each used source character plays it (aligned with the output timeline).</summary>
+    private Dictionary<int, AnimationClip> mSourceClips = new();
+    /// <summary>Source character drawn in the viewport (the one whose animation plays at the current frame).</summary>
+    private int mDisplayedSource;
 
-    public AnimationClip SourceClip => mSourceClip;
+    /// <summary>Preview clip of the source character shown at the current frame.</summary>
+    public AnimationClip SourceClip => mSourceClips.GetValueOrDefault(DisplayedSourceAt(CurrentFrame));
+    public int DisplayedSource => mDisplayedSource;
+
+    /// <summary>Source character whose animation plays at <paramref name="frame"/> (during a target item: the nearest source item's).</summary>
+    public int DisplayedSourceAt(float frame)
+    {
+        var segs = Segments;
+        if (segs == null || segs.Count == 0) return Project.ActiveSource;
+        int at = segs.Count - 1;
+        for (int i = 0; i < segs.Count; i++)
+            if (frame < segs[i].End || i == segs.Count - 1) { at = i; break; }
+        for (int d = 0; d < segs.Count; d++)
+        {
+            if (at - d >= 0 && !segs[at - d].FromTarget) return segs[at - d].SourceIndex;
+            if (at + d < segs.Count && !segs[at + d].FromTarget) return segs[at + d].SourceIndex;
+        }
+        return Project.ActiveSource;
+    }
     public AnimationClip RetargetedClip => mRetargeted;
     public AnimationClip FinalClip => mFinal;
 
@@ -157,7 +184,7 @@ public sealed partial class MainViewModel
         finally { mRebuilding = false; }
     }
 
-    private static string AnimationsKey(IEnumerable<SequenceItem> seq) => string.Join("|", seq.Select(s => (s.FromTarget ? "t:" : "s:") + s.Animation));
+    private static string AnimationsKey(IEnumerable<SequenceItem> seq) => string.Join("|", seq.Select(s => (s.FromTarget ? "t:" : $"s{s.SourceIndex}:") + s.Animation));
 
     /// <summary>Animations shown by the last applied build (null = none yet).</summary>
     private string mShownAnimKey;
@@ -173,8 +200,10 @@ public sealed partial class MainViewModel
             var seq = p.Sequence;
             r.Items = seq.ToList();
             r.AnimKey = AnimationsKey(seq);
-            // Target-only sequence: nothing to show on the source character.
-            r.SourceClip = p.HasSourceItems ? p.BuildSourceClip() : null;
+            // Each source character used by the sequence plays it on its own skeleton (target-only: none).
+            foreach (int i in p.UsedSources)
+                if (p.GetSource(i) != null) r.SourceClips[i] = p.BuildSourceClip(i);
+            bool severalSources = p.Sources.Count > 1;
             r.RetargetedRaw = p.BuildRetargetedRaw();
             r.Retargeted = PoseAdjuster.Apply(r.RetargetedRaw, adjustments);
             r.AdjustmentsKey = AdjustmentsKey(adjustments);
@@ -182,6 +211,8 @@ public sealed partial class MainViewModel
                 r.Segments.Add(new TimelineSegment
                 {
                     Index = s.Index, Label = seq[s.Index].Animation, FromTarget = seq[s.Index].FromTarget,
+                    SourceIndex = seq[s.Index].SourceIndex,
+                    Tag = seq[s.Index].FromTarget ? "T" : severalSources ? $"S{seq[s.Index].SourceIndex + 1}" : "S",
                     Start = s.Start, End = s.End, BlendEnd = s.BlendEnd,
                     ClipStart = s.ClipStart, ClipEnd = s.ClipEnd, ClipFrames = s.ClipFrames, Scale = s.Scale,
                 });
@@ -210,7 +241,7 @@ public sealed partial class MainViewModel
         if (err != null && err != mLastPreviewError) LogWarning("Export options: " + err);
         mLastPreviewError = err;
 
-        mSourceClip = r.SourceClip;
+        mSourceClips = r.SourceClips;
         mRetargetedRaw = r.RetargetedRaw;
         mRetargeted = r.Retargeted;
         mFinal = r.Final;
@@ -239,7 +270,8 @@ public sealed partial class MainViewModel
 
     private void ClearPreview(string reason)
     {
-        mSourceClip = mRetargeted = mFinal = mRetargetedRaw = null;
+        mRetargeted = mFinal = mRetargetedRaw = null;
+        mSourceClips = new();
         mShownAnimKey = null;
         FrameCount = 0;
         CurrentFrame = 0;
@@ -329,8 +361,9 @@ public sealed partial class MainViewModel
 
     /// <summary>Index of the target bone highlighted by the mapping grid selection.</summary>
     public int HighlightTargetBone => Mapping.SelectedRow?.Index ?? -1;
+    /// <summary>Source bone of the selected mapping row (only when the drawn source is the one being edited).</summary>
     public int HighlightSourceBone =>
-        Mapping.SelectedRow?.Entry.SourceBone is string s && Project.Source != null ? Project.Source.Skeleton.IndexOf(s) : -1;
+        mDisplayedSource == Project.ActiveSource && Mapping.SelectedRow?.Entry.SourceBone is string s && Project.Source != null ? Project.Source.Skeleton.IndexOf(s) : -1;
 
     internal void OnHighlightChanged()
     {
@@ -382,10 +415,12 @@ public sealed partial class MainViewModel
         else Gizmo.Visible = false;
         scene.Gizmo = Gizmo;
 
-        if (ShowSource && p.Source != null)
+        mDisplayedSource = Math.Clamp(DisplayedSourceAt(f), 0, Math.Max(0, Sources.Count - 1));
+        var shownChr = p.GetSource(mDisplayedSource);
+        if (ShowSource && shownChr != null)
         {
-            var skel = p.Source.Skeleton;
-            var clip = mSourceClip != null && mSourceClip.Skeleton == skel ? mSourceClip : null;
+            var skel = shownChr.Skeleton;
+            var clip = mSourceClips.GetValueOrDefault(mDisplayedSource) is { } sc && sc.Skeleton == skel ? sc : null;
             Vector4 rm = Vector4.Zero;
             if (clip != null)
             {
@@ -401,7 +436,7 @@ public sealed partial class MainViewModel
             scene.Characters.Add(new CharacterDraw
             {
                 Skeleton = skel,
-                Model = Source.Model,
+                Model = mDisplayedSource < Sources.Count ? Sources[mDisplayedSource].Model : null,
                 ModelSpace = mSourcePose.Get(skel, clip, f),
                 World = (ApplyRootMotion ? RootMotionMatrix(rm) : Matrix4x4.Identity) * mirror * Matrix4x4.CreateTranslation(SideBySideOffset(), 0, 0),
                 HighlightBone = HighlightSourceBone,
@@ -417,7 +452,7 @@ public sealed partial class MainViewModel
     {
         float h = 0;
         if (Project.Target != null) h = Math.Max(h, CharacterHeight(Project.Target.Skeleton));
-        if (Project.Source != null) h = Math.Max(h, CharacterHeight(Project.Source.Skeleton));
+        if (Project.GetSource(mDisplayedSource) is { } shown) h = Math.Max(h, CharacterHeight(shown.Skeleton));
         if (!(h > 0.3f)) h = 1.8f;
         return -(h * 0.8f + 0.3f);
     }

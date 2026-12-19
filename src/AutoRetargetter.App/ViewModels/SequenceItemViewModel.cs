@@ -8,13 +8,17 @@ public sealed class SequenceItemViewModel : ObservableObject
 {
     private readonly Action<SequenceItemViewModel> mChanged;
     private readonly Action<SequenceItemViewModel, string> mBeforeEdit;
+    private readonly Func<IReadOnlyList<string>> mFromChoices;
 
     /// <param name="beforeEdit">Called before a property changes (undo), with the property name.</param>
-    public SequenceItemViewModel(SequenceItem model, Action<SequenceItemViewModel> changed, Action<SequenceItemViewModel, string> beforeEdit = null)
+    /// <param name="fromChoices">Labels of the source characters followed by "Target" (see <see cref="From"/>).</param>
+    public SequenceItemViewModel(SequenceItem model, Action<SequenceItemViewModel> changed, Action<SequenceItemViewModel, string> beforeEdit = null,
+        Func<IReadOnlyList<string>> fromChoices = null)
     {
         Model = model;
         mChanged = changed;
         mBeforeEdit = beforeEdit;
+        mFromChoices = fromChoices ?? (() => new[] { "Source", "Target" });
     }
 
     public SequenceItem Model { get; }
@@ -30,24 +34,41 @@ public sealed class SequenceItemViewModel : ObservableObject
         set { if (SetProperty(ref mClipLast, value)) { OnPropertyChanged(nameof(EndFrame)); OnPropertyChanged(nameof(Range)); } }
     }
 
-    public static string[] Sides { get; } = { "Source", "Target" };
-
-    /// <summary>"Source" = retargeted source animation, "Target" = the target character's own animation.</summary>
-    public string Side
+    /// <summary>
+    /// Which character the animation comes from: one of the source characters (retargeted with its bone map)
+    /// or the last choice, "Target" (the target's own animation, played as is).
+    /// </summary>
+    public string From
     {
-        get => Model.FromTarget ? "Target" : "Source";
+        get
+        {
+            var c = mFromChoices();
+            if (Model.FromTarget) return c[^1];
+            return Model.SourceIndex >= 0 && Model.SourceIndex < c.Count - 1 ? c[Model.SourceIndex] : $"Source {Model.SourceIndex + 1}?";
+        }
         set
         {
-            bool t = value == "Target";
-            if (Model.FromTarget == t) return;
-            Before(nameof(Side));
-            Model.FromTarget = t;
+            var c = mFromChoices();
+            int i = value == null ? -1 : c.ToList().IndexOf(value);
+            if (i < 0) return;
+            bool target = i == c.Count - 1;
+            int source = target ? Model.SourceIndex : i;
+            if (Model.FromTarget == target && Model.SourceIndex == source) return;
+            Before(nameof(From));
+            Model.FromTarget = target;
+            Model.SourceIndex = source;
             ClipLast = null;
             Changed();
         }
     }
 
+    /// <summary>The From labels changed (a source character was loaded / added / removed).</summary>
+    public void RefreshFrom() { OnPropertyChanged(nameof(From)); OnPropertyChanged(nameof(Tag)); }
+
     public bool FromTarget => Model.FromTarget;
+    public int SourceIndex => Model.SourceIndex;
+    /// <summary>Short label for the grid: "T" (target), "S1", "S2"…</summary>
+    public string Tag => Model.FromTarget ? "T" : $"S{Model.SourceIndex + 1}";
 
     public string Animation
     {

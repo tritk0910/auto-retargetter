@@ -14,6 +14,8 @@ public sealed partial class MainViewModel
 {
     private sealed record EditState(string Adjustments, string BoneMap, string Export, string Retarget, string Sequence);
     private sealed record UndoStep(EditState State, string Label);
+    /// <summary>Per source character: bone map and height scale (the first one's height scale is in Retarget).</summary>
+    private sealed record SlotState(BoneMap BoneMap, float? HeightScale);
 
     private const int MaxUndo = 200;
     private static readonly TimeSpan CoalesceWindow = TimeSpan.FromSeconds(1.2);
@@ -40,7 +42,7 @@ public sealed partial class MainViewModel
         var p = Project;
         return new EditState(
             JsonSerializer.Serialize(p.Adjustments, UndoJson),
-            p.BoneMap == null ? null : JsonSerializer.Serialize(p.BoneMap, UndoJson),
+            JsonSerializer.Serialize(p.Sources.Select(s => new SlotState(s.BoneMap, s.HeightScale)).ToList(), UndoJson),
             JsonSerializer.Serialize(p.Export, UndoJson),
             JsonSerializer.Serialize(p.Retarget, UndoJson),
             JsonSerializer.Serialize(p.Sequence, UndoJson));
@@ -126,11 +128,16 @@ public sealed partial class MainViewModel
             p.Adjustments = JsonSerializer.Deserialize<List<PoseAdjustment>>(s.Adjustments, UndoJson) ?? new();
             if (current.BoneMap != s.BoneMap)
             {
-                p.BoneMap = s.BoneMap == null ? null : JsonSerializer.Deserialize<BoneMap>(s.BoneMap, UndoJson);
+                var slots = JsonSerializer.Deserialize<List<SlotState>>(s.BoneMap, UndoJson) ?? new();
+                for (int i = 0; i < slots.Count && i < p.Sources.Count; i++)
+                {
+                    p.Sources[i].BoneMap = slots[i].BoneMap;
+                    p.Sources[i].HeightScale = slots[i].HeightScale;
+                }
                 Mapping.Reload();
             }
             if (current.Export != s.Export) p.Export = JsonSerializer.Deserialize<ExportOptions>(s.Export, UndoJson);
-            if (current.Retarget != s.Retarget) p.Retarget = JsonSerializer.Deserialize<RetargetSettings>(s.Retarget, UndoJson);
+            if (current.Retarget != s.Retarget) { p.Retarget = JsonSerializer.Deserialize<RetargetSettings>(s.Retarget, UndoJson); RefreshWeaponInfo(); }
             if (current.Sequence != s.Sequence) RestoreSequence(JsonSerializer.Deserialize<List<SequenceItem>>(s.Sequence, UndoJson) ?? new());
             mLastUndoKey = null;
             MarkDirty();

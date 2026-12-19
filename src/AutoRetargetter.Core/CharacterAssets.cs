@@ -44,9 +44,26 @@ public sealed class CharacterAssets
     public string MaterializeAnimation(AnimationSourceFile file)
     {
         if (File.Exists(file.Origin) && file.Origin.EndsWith(".hkx", StringComparison.OrdinalIgnoreCase)) return file.Origin;
-        var path = Path.Combine(TempDir, $"{Name}_{file.Name}.hkx");
-        File.WriteAllBytes(path, file.ReadBytes());
-        return path;
+        return WriteTemp(Path.Combine(TempDir, $"{Name}_{file.Name}.hkx"), file.ReadBytes());
+    }
+
+    /// <summary>
+    /// Writes a temp file that several loads (threads, the app and the CLI) may want at the same time: an existing
+    /// file with the same bytes is reused; otherwise it is written aside and moved in, or, when the file is
+    /// in use, the aside copy is used instead. Returns the path holding the bytes.
+    /// </summary>
+    private static string WriteTemp(string path, byte[] bytes)
+    {
+        try
+        {
+            if (File.Exists(path) && new FileInfo(path).Length == bytes.Length && File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
+                return path;
+        }
+        catch (IOException) { }
+        var aside = $"{path}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllBytes(aside, bytes);
+        try { File.Move(aside, path, overwrite: true); return path; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return aside; }
     }
 
     private static string TempDir
@@ -127,8 +144,7 @@ public sealed class CharacterAssets
         string compPath = null;
         if (comp != null)
         {
-            compPath = Path.Combine(TempDir, $"{chrId}_{Path.GetFileName(compFile.Name)}");
-            File.WriteAllBytes(compPath, comp);
+            compPath = WriteTemp(Path.Combine(TempDir, $"{chrId}_{Path.GetFileName(compFile.Name)}"), comp);
         }
 
         var skel = Skeleton.FromRoot(LoadHkx(skelFile.Bytes, comp), anibnd + "|skeleton.hkx");

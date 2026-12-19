@@ -258,7 +258,7 @@ public sealed class TimelineView : FrameworkElement
 
         if (rh >= 11)
         {
-            string tag = s.FromTarget ? "T" : "S";
+            string tag = s.Tag ?? (s.FromTarget ? "T" : "S");
             string range = $"{clipStart:0.##}–{clipEnd:0.##} / {Math.Max(0, s.ClipFrames - 1)}";
             var label = Text($"{s.Index + 1} {tag}  {s.Label}   {range}", Math.Min(11, rh - 3), dpi, Brushes.White);
             if (label.Width > x1 - x0 - 6) label = Text($"{s.Index + 1} {tag} {s.Label}", Math.Min(11, rh - 3), dpi, Brushes.White);

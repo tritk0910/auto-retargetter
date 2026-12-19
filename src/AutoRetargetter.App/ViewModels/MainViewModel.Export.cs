@@ -24,16 +24,18 @@ public sealed partial class MainViewModel
         }
         catch { AutoHeightScale = 1; }
         OnPropertyChanged(nameof(HeightScale));
+        RefreshWeaponInfo();
     }
 
+    // Height scale of the active source character.
     public bool HeightScaleAuto
     {
-        get => Project.Retarget.HeightScale == null;
+        get => Project.GetHeightScale(Project.ActiveSource) == null;
         set
         {
             if (value == HeightScaleAuto) return;
             RecordUndo("Retarget: HeightScale", "ret:HeightScale");
-            Project.Retarget.HeightScale = value ? null : AutoHeightScale;
+            Project.SetHeightScale(Project.ActiveSource, value ? null : AutoHeightScale);
             OnPropertyChanged();
             OnPropertyChanged(nameof(HeightScale));
             OnModelEdited();
@@ -42,12 +44,12 @@ public sealed partial class MainViewModel
 
     public float HeightScale
     {
-        get => Project.Retarget.HeightScale ?? AutoHeightScale;
+        get => Project.GetHeightScale(Project.ActiveSource) ?? AutoHeightScale;
         set
         {
-            if (HeightScaleAuto || !(value > 0) || Project.Retarget.HeightScale == value) return;
+            if (HeightScaleAuto || !(value > 0) || Project.GetHeightScale(Project.ActiveSource) == value) return;
             RecordUndo("Retarget: HeightScale", "ret:HeightScale");
-            Project.Retarget.HeightScale = value;
+            Project.SetHeightScale(Project.ActiveSource, value);
             OnPropertyChanged();
             OnModelEdited();
         }
@@ -71,6 +73,102 @@ public sealed partial class MainViewModel
     {
         get => Project.Retarget.BlendCurve;
         set { if (Project.Retarget.BlendCurve != value) { RecordUndo("Retarget: BlendCurve", "ret:BlendCurve"); Project.Retarget.BlendCurve = value; OnPropertyChanged(); OnModelEdited(); } }
+    }
+
+    // ------------------------------------------------------------------ weapon (grip IK + size)
+
+    public bool LeftHandGrip
+    {
+        get => Project.Retarget.LeftHandGrip;
+        set { if (Project.Retarget.LeftHandGrip != value) { RecordUndo("Retarget: LeftHandGrip", "ret:LeftHandGrip"); Project.Retarget.LeftHandGrip = value; OnPropertyChanged(); OnModelEdited(); } }
+    }
+
+    public bool WeaponVisibilityFromSource
+    {
+        get => Project.Retarget.WeaponVisibilityFromSource;
+        set { if (Project.Retarget.WeaponVisibilityFromSource != value) { RecordUndo("Retarget: WeaponVisibilityFromSource", "ret:WeaponVisibilityFromSource"); Project.Retarget.WeaponVisibilityFromSource = value; OnPropertyChanged(); OnModelEdited(); } }
+    }
+
+    public static WeaponSizeMode[] WeaponSizeModes { get; } = Enum.GetValues<WeaponSizeMode>();
+
+    public WeaponSizeMode WeaponSize
+    {
+        get => Project.Retarget.WeaponSize;
+        set
+        {
+            if (Project.Retarget.WeaponSize == value) return;
+            RecordUndo("Retarget: WeaponSize", "ret:WeaponSize");
+            // Switching to Custom starts from the scale in use, so nothing jumps.
+            if (value == WeaponSizeMode.Custom) Project.Retarget.WeaponScale = Project.WeaponScale(Project.ActiveSource);
+            Project.Retarget.WeaponSize = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(WeaponScale));
+            OnPropertyChanged(nameof(IsWeaponScaleCustom));
+            RefreshWeaponInfo();
+            OnModelEdited();
+        }
+    }
+
+    public bool IsWeaponScaleCustom => Project.Retarget.WeaponSize == WeaponSizeMode.Custom;
+
+    /// <summary>Scale in use for the active source (editable when Custom).</summary>
+    public float WeaponScale
+    {
+        get => IsWeaponScaleCustom ? Project.Retarget.WeaponScale : mWeaponScaleShown;
+        set
+        {
+            if (!IsWeaponScaleCustom || !(value > 0) || Project.Retarget.WeaponScale == value) return;
+            RecordUndo("Retarget: WeaponScale", "ret:WeaponScale");
+            Project.Retarget.WeaponScale = value;
+            OnPropertyChanged();
+            RefreshWeaponInfo();
+            OnModelEdited();
+        }
+    }
+    private float mWeaponScaleShown = 1;
+
+    public string WeaponBone
+    {
+        get => Project.Retarget.WeaponBone;
+        set
+        {
+            value = value?.Trim();
+            if (string.IsNullOrEmpty(value) || Project.Retarget.WeaponBone == value) return;
+            RecordUndo("Retarget: WeaponBone", "ret:WeaponBone");
+            Project.Retarget.WeaponBone = value;
+            OnPropertyChanged();
+            RefreshWeaponInfo();
+            OnModelEdited();
+        }
+    }
+
+    [ObservableProperty] private string weaponInfo = "";
+    private int mWeaponInfoVersion;
+
+    /// <summary>Measures the weapon on both models in the background (first time per character loads the mesh).</summary>
+    private async void RefreshWeaponInfo()
+    {
+        var p = Project;
+        int source = p.ActiveSource, version = ++mWeaponInfoVersion;
+        if (p.Source == null || p.Target == null) { WeaponInfo = ""; mWeaponScaleShown = 1; OnPropertyChanged(nameof(WeaponScale)); return; }
+        string bone = p.Retarget.WeaponBone;
+        try
+        {
+            var (info, scale) = await Task.Run(() =>
+            {
+                var (s, t) = p.WeaponLengths(source);
+                float scale = p.WeaponScale(source);
+                string F(float? v) => v is > 0 ? $"{v:0.00} m" : "no mesh";
+                string info = $"{bone}: source {F(s)} · target {F(t)} → ×{scale:0.###}";
+                if (p.Retarget.WeaponSize == WeaponSizeMode.MatchSource && !(s > 0 && t > 0)) info += " (can't measure, kept ×1)";
+                return (info, scale);
+            });
+            if (version != mWeaponInfoVersion) return;
+            WeaponInfo = info;
+            mWeaponScaleShown = scale;
+            OnPropertyChanged(nameof(WeaponScale));
+        }
+        catch (Exception ex) { if (version == mWeaponInfoVersion) WeaponInfo = "Weapon: " + ex.Message; }
     }
 
     public string SameSkeletonInfo => Project.Source == null || Project.Target == null ? "" :
@@ -300,6 +398,9 @@ public sealed partial class MainViewModel
         if (animations == null || animations.Count == 0) { LogWarning("Select source animations to batch export."); return 0; }
         var p = Project;
         if (p.Source == null || p.Target == null) { LogError("Load both characters before batch export."); return 0; }
+        // The active source character's animations (fixed for the whole batch).
+        int slot = p.ActiveSource;
+        var srcChr = p.Source;
         if (string.IsNullOrWhiteSpace(folder)) { LogError("Choose an output folder."); return 0; }
         using var busy = Busy($"Batch export 0/{animations.Count}…");
         int ok = 0;
@@ -321,10 +422,10 @@ public sealed partial class MainViewModel
                         OnUi(() => BusyText = $"Batch export {n}/{animations.Count}: {name}…");
                         try
                         {
-                            var file = p.Source.FindAnimation(name) ?? throw new FileNotFoundException($"'{name}' not found in source.");
+                            var file = srcChr.FindAnimation(name) ?? throw new FileNotFoundException($"'{name}' not found in source.");
                             // Loaded without the project's clip cache so a large batch doesn't keep every clip in memory.
-                            var src = p.Source.LoadAnimation(file);
-                            var final = ClipProcessor.Process(RetargetSingle(p, src, baseClip), export);
+                            var src = srcChr.LoadAnimation(file);
+                            var final = ClipProcessor.Process(RetargetSingle(p, slot, src, baseClip), export);
                             var outPath = Path.Combine(folder, name + ".hkx");
                             var res = p.ExportTo(outPath, final);
                             ok++;
@@ -344,21 +445,16 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>Same as <see cref="RetargetProject.BuildRetargeted"/> for one already-loaded source clip.</summary>
-    private static AnimationClip RetargetSingle(RetargetProject p, AnimationClip src, AnimationClip baseClip)
+    private static AnimationClip RetargetSingle(RetargetProject p, int slot, AnimationClip src, AnimationClip baseClip)
     {
-        if (p.Retarget.PassThroughSameSkeleton && p.SameSkeleton)
+        var s = p.Sources[slot];
+        if (p.Retarget.PassThroughSameSkeleton && p.IsSameSkeleton(slot))
             return new AnimationClip
             {
                 Name = src.Name, Skeleton = p.Target.Skeleton, FrameDuration = src.FrameDuration,
                 Frames = src.Frames, AnimatedBones = src.AnimatedBones, RootMotion = src.RootMotion.Clone(),
             };
-        p.BoneMap ??= BoneMapper.AutoMap(p.Source.Skeleton, p.Target.Skeleton);
-        return Retargeter.Retarget(src, p.Target.Skeleton, p.BoneMap, new RetargetOptions
-        {
-            BaseAnimation = baseClip,
-            BaseMode = p.Retarget.BaseMode,
-            HeightScale = p.Retarget.HeightScale,
-            CopyScale = p.Retarget.CopyScale,
-        });
+        s.BoneMap ??= BoneMapper.AutoMap(s.Assets.Skeleton, p.Target.Skeleton);
+        return Retargeter.Retarget(src, p.Target.Skeleton, s.BoneMap, p.OptionsFor(slot, baseClip));
     }
 }
