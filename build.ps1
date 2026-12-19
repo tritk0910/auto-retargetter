@@ -6,7 +6,7 @@
   .\build.ps1                 # Release build into out\app
   .\build.ps1 -Run            # build, then start the app
   .\build.ps1 -Test           # run the unit tests first
-  .\build.ps1 -Zip 0.3.0      # also make out\AutoRetargetter-v0.3.0-win-x64.zip
+  .\build.ps1 -Zip 0.3.0      # also make out\AutoRetargetter-v0.3.0-win-x64.zip (self-contained release package)
   .\build.ps1 -Kill -Run      # close a running copy from out\app first (it locks the DLLs)
 #>
 param(
@@ -59,20 +59,30 @@ try {
     Write-Host "Built: $exe" -ForegroundColor Green
 
     if ($Zip) {
+        # Release package: self-contained app (no .NET install needed) in an AutoRetargetter\ folder,
+        # with the license and README.
         $zipPath = Join-Path $root "out\AutoRetargetter-v$Zip-win-x64.zip"
-        Step "Packaging $zipPath"
+        $staging = Join-Path $root "out\package"
+        $appDir = Join-Path $staging 'AutoRetargetter'
+        Step "Packaging $zipPath (self-contained)"
+        if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+        dotnet publish src\AutoRetargetter.App\AutoRetargetter.App.csproj -c $Configuration -r win-x64 --self-contained true -o $appDir --nologo
+        if ($LASTEXITCODE -ne 0) { throw 'Self-contained build failed.' }
+        Copy-Item (Join-Path $root 'external\SoulsAssetPipeline\LICENSE') (Join-Path $appDir 'LICENSE.txt')
+        Copy-Item (Join-Path $root 'README.md') $appDir
         if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-        # No debug symbols in the package.
-        $files = Get-ChildItem $Output -Recurse -File | Where-Object { $_.Extension -ne '.pdb' }
-        $staging = Join-Path ([IO.Path]::GetTempPath()) ("ar-zip-" + [Guid]::NewGuid().ToString('N'))
-        foreach ($f in $files) {
-            $dest = Join-Path $staging $f.FullName.Substring($Output.Length).TrimStart('\')
-            New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
-            Copy-Item $f.FullName $dest
+        # Entries with '/' separators (Windows PowerShell's ZipFile writes '\', which other unzip tools mishandle).
+        Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($f in Get-ChildItem $appDir -Recurse -File) {
+                $name = 'AutoRetargetter/' + $f.FullName.Substring($appDir.Length).TrimStart('\').Replace('\', '/')
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $f.FullName, $name, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+            }
         }
-        Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zipPath
+        finally { $archive.Dispose() }
         Remove-Item $staging -Recurse -Force
-        Write-Host "Package: $zipPath" -ForegroundColor Green
+        Write-Host ("Package: $zipPath ({0:N1} MB)" -f ((Get-Item $zipPath).Length / 1MB)) -ForegroundColor Green
     }
 
     if ($Run) {
