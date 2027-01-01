@@ -497,6 +497,36 @@ public static class SelfTest
         Check(vm.ExportStartFrame == 0 && vm.ExportEndFrame == vm.FrameCount - 1, $"combo: export range follows the new length (0..{vm.ExportEndFrame})");
         Check(vm.Segments.Count == 2, $"combo {anim}+{other}: {vm.FrameCount} frames, segments: " +
             string.Join(", ", vm.Segments.Select(s => $"[{s.Start:0}-{s.End:0}, blend→{s.BlendEnd:0}]")) + $" ({sw.ElapsedMilliseconds} ms)");
+
+        Step("blend window (from → to)");
+        {
+            vm.ClearUndo();
+            var first = vm.Project.GetItemClip(vm.Project.Sequence[0]);
+            var second = vm.Project.GetItemClip(vm.Project.Sequence[1]);
+            float from = Math.Min(60, first.FrameCount - 2), to = from + Math.Min(12, second.FrameCount - 2);
+            var w = vm.SetBlendWindow(1, from, to);
+            await vm.RebuildPreviewAsync();
+            var seg = vm.Segments[1];
+            Check(w != null && MathF.Abs(seg.Start - from) < 0.51f && MathF.Abs(seg.BlendEnd - to) < 0.51f,
+                $"blend {from}→{to}: item 2 starts at {seg.Start:0.##}, blend ends at {seg.BlendEnd:0.##}");
+            Check(vm.Sequence[1].BlendFrom == MathF.Round(seg.Start, 2) && vm.Sequence[1].BlendTo == MathF.Round(seg.BlendEnd, 2) && vm.Sequence[0].BlendFrom == null,
+                $"grid shows {vm.Sequence[1].BlendFrom}→{vm.Sequence[1].BlendTo} (first item: none)");
+            // Before the window only the first animation plays; after it only the second.
+            int before = (int)from - 2, after = (int)Math.Ceiling(to) + 2;
+            var seqSrc = vm.Project.BuildSourceClip(0);
+            int hip = seqSrc.Skeleton.IndexOf("Spine");
+            if (hip < 0) hip = 0;
+            Check(MathF.Abs(Quaternion.Dot(seqSrc.Frames[before][hip].Rotation, first.SamplePose(before)[hip].Rotation)) > 0.99999f, $"frame {before}: first animation only");
+            Check(after >= seqSrc.FrameCount || MathF.Abs(Quaternion.Dot(seqSrc.Frames[after][hip].Rotation,
+                second.SamplePose(seg.ClipFrame(after))[hip].Rotation)) > 0.99999f, $"frame {after}: second animation only");
+            vm.SetBlendWindow(1, from + 5, to);   // left edge moved, right edge stays
+            await vm.RebuildPreviewAsync();
+            Check(MathF.Abs(vm.Segments[1].Start - (from + 5)) < 0.51f && MathF.Abs(vm.Segments[1].BlendEnd - to) < 0.51f, $"move the blend start: {vm.Segments[1].Start:0.##}→{vm.Segments[1].BlendEnd:0.##}");
+            vm.Undo(); vm.Undo();
+            await vm.RebuildPreviewAsync();
+            Check(vm.Sequence[0].Model.EndFrame == null && vm.Sequence[1].Model.BlendFrames == 6, $"undo restores the blend ({vm.Sequence[1].Model.BlendFrames})");
+        }
+
         vm.SelectedSequenceItem = vm.Sequence.Last();
         vm.RemoveSequenceItemCommand.Execute(null);
         await vm.RebuildPreviewAsync();

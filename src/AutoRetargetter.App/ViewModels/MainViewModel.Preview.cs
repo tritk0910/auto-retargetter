@@ -25,9 +25,26 @@ public sealed class TimelineSegment
     public float ClipStart, ClipEnd;
     public int ClipFrames;
     public float Scale = 1;
+    /// <summary>The item loops (may play past its clip end).</summary>
+    public bool IsLoop;
     /// <summary>Output frame of a clip frame (also outside the played part: the trimmed "ghost").</summary>
     public float OutputFrame(float clipFrame) => Start + (clipFrame - ClipStart) * Scale;
     public float ClipFrame(float outputFrame) => ClipStart + (outputFrame - Start) / Math.Max(1e-6f, Scale);
+
+    /// <summary>
+    /// Limits a blend window (output frames) of <paramref name="seg"/> after <paramref name="prev"/>: it starts at
+    /// least one frame of the previous item after that item's start (and not past its clip end unless it loops),
+    /// and lasts at most the item's played length.
+    /// </summary>
+    public static (float From, float To) ClampBlend(TimelineSegment prev, TimelineSegment seg, float from, float to)
+    {
+        float lo = prev.Start + prev.Scale;
+        float hi = prev.IsLoop ? float.MaxValue : Math.Max(lo, prev.OutputFrame(Math.Max(0, prev.ClipFrames - 1)));
+        from = MathF.Round(Math.Clamp(from, lo, hi));
+        float played = Math.Max(0, seg.End - seg.Start);
+        to = MathF.Round(Math.Clamp(to, from, from + played));
+        return (from, to);
+    }
 }
 
 public sealed partial class MainViewModel
@@ -214,7 +231,7 @@ public sealed partial class MainViewModel
                     SourceIndex = seq[s.Index].SourceIndex,
                     Tag = seq[s.Index].FromTarget ? "T" : severalSources ? $"S{seq[s.Index].SourceIndex + 1}" : "S",
                     Start = s.Start, End = s.End, BlendEnd = s.BlendEnd,
-                    ClipStart = s.ClipStart, ClipEnd = s.ClipEnd, ClipFrames = s.ClipFrames, Scale = s.Scale,
+                    ClipStart = s.ClipStart, ClipEnd = s.ClipEnd, ClipFrames = s.ClipFrames, Scale = s.Scale, IsLoop = seq[s.Index].IsLoop,
                 });
         }
         catch (Exception ex)
@@ -250,7 +267,11 @@ public sealed partial class MainViewModel
         EnsureExportRange();
         Segments = r.Segments;
         for (int i = 0; i < Sequence.Count && i < r.Items.Count; i++)
-            if (Sequence[i].Model == r.Items[i]) Sequence[i].ClipLast = Math.Max(0, r.Segments[i].ClipFrames - 1);
+            if (Sequence[i].Model == r.Items[i])
+            {
+                Sequence[i].ClipLast = Math.Max(0, r.Segments[i].ClipFrames - 1);
+                Sequence[i].Segment = r.Segments[i];
+            }
         ClampToRange();
         // Another animation picked (or the combo's animations changed): start from its first frame, also
         // while playing. Trims and other edits of the same animations keep the current frame.

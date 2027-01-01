@@ -14,6 +14,9 @@ namespace AutoRetargetter.App.Controls;
 /// <item>Layer: the played part is solid, the trimmed-away part of the clip is a faint "ghost". Drag an edge to
 /// trim the item's start/end frame, Alt+drag the bar to slip (move start and end together), click to select
 /// the item and scrub.</item>
+/// <item>Blend bar (TAE style, upper half of a layer from the second one on): the previous item plays alone
+/// until its left edge, both blend until its right edge. Drag an edge to move it, drag the bar to move both.
+/// The previous item's tail that keeps playing during the blend is drawn fading out in its row.</item>
 /// </list>
 /// During a trim drag the frame scale is frozen, so the layout doesn't rescale under the mouse while the
 /// sequence gets longer or shorter.
@@ -58,17 +61,25 @@ public sealed class TimelineView : FrameworkElement
     /// <summary>New clip start/end frames of the dragged item.</summary>
     public event Action<int, float, float> TrimChanged;
     public event Action TrimEnded;
+    /// <summary>A blend drag started on item index.</summary>
+    public event Action<int> BlendStarted;
+    /// <summary>New blend window (output frames) of the item; true when the right edge is the one dragged.</summary>
+    public event Action<int, float, float, bool> BlendChanged;
+    public event Action BlendEnded;
 
     private const double Pad = 10;
     private const double RulerH = 18;
     private const double EdgeGrab = 5;
-    private enum Drag { None, Scrub, RangeStart, RangeEnd, TrimStart, TrimEnd, Slip }
+    private enum Drag { None, Scrub, RangeStart, RangeEnd, TrimStart, TrimEnd, Slip, BlendStart, BlendEnd, BlendMove }
     private Drag mDrag;
     // Trim drag state: the item as it was when the drag started, the frozen scale, the mouse-down frame.
     private TimelineSegment mDragSeg;
     private double mFrozenLast;
     private float mDownFrame;
     private float mDragStart, mDragEnd;   // current clip start/end of the dragged item
+    // Blend drag state: the item, the window at mouse-down and now (output frames).
+    private TimelineSegment mBlendSeg;
+    private float mBlendFrom0, mBlendTo0, mBlendFrom, mBlendTo;
     private int mHoverRow = -1;
     private Drag mHoverPart;
 
@@ -80,7 +91,9 @@ public sealed class TimelineView : FrameworkElement
     private static readonly Brush TextBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x9D, 0xA0, 0xA8)));
     private static readonly Brush MarkerBrush = Frozen(new SolidColorBrush(Color.FromRgb(0x4A, 0xA3, 0xFF)));
     private static readonly Brush HeadBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x3A)));
-    private static readonly Brush BlendBrush = Frozen(new SolidColorBrush(Color.FromArgb(0xA0, 0xE0, 0x8A, 0x30)));
+    private static readonly Brush BlendBrush = Frozen(new SolidColorBrush(Color.FromArgb(0xD8, 0x3A, 0x5F, 0xB8)));
+    private static readonly Pen BlendPen = Frozen(new Pen(new SolidColorBrush(Color.FromRgb(0xC8, 0xD8, 0xFF)), 1));
+    private static readonly Pen BlendHotPen = Frozen(new Pen(Brushes.White, 2));
     private static readonly Brush KeyBrush = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0xB0, 0x3B)));
     private static readonly Brush EdgeBrush = Frozen(new SolidColorBrush(Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF)));
     private static readonly Brush ReadoutBg = Frozen(new SolidColorBrush(Color.FromArgb(0xE0, 0x10, 0x11, 0x13)));
@@ -112,7 +125,7 @@ public sealed class TimelineView : FrameworkElement
     {
         get
         {
-            if (mDragSeg != null) return mFrozenLast;
+            if (mDragSeg != null || mBlendSeg != null) return mFrozenLast;
             double last = Last;
             var segs = Segments;
             if (segs is { Count: > 0 } && segs[^1].ClipFrames > 1)
@@ -206,7 +219,7 @@ public sealed class TimelineView : FrameworkElement
         head.Freeze();
         dc.DrawGeometry(HeadBrush, null, head);
 
-        if (mDragSeg != null) DrawReadout(dc, dpi);
+        if (mDragSeg != null || mBlendSeg != null) DrawReadout(dc, dpi);
     }
 
     private void DrawLayer(DrawingContext dc, TimelineSegment s, int row, double dpi)
@@ -233,18 +246,14 @@ public sealed class TimelineView : FrameworkElement
         bar.Freeze();
         dc.DrawRectangle(bar, null, new Rect(x0, top, x1 - x0, rh));
 
-        if (!dragged && s.BlendEnd > s.Start)
+        // The previous item keeps playing while this one blends in: its tail fades out in its own row.
+        var next = NextOf(s);
+        if (!dragged && next != null && BlendWindow(next) is var (nf, nt) && nt > nf)
         {
-            double xb = X(s.BlendEnd);
-            var geo = new StreamGeometry();
-            using (var g = geo.Open())
-            {
-                g.BeginFigure(new Point(x0, top + rh), true, true);
-                g.LineTo(new Point(xb, top), false, false);
-                g.LineTo(new Point(x0, top), false, false);
-            }
-            geo.Freeze();
-            dc.DrawGeometry(BlendBrush, null, geo);
+            double t0 = X(nf), t1 = X(nt);
+            var fade = new LinearGradientBrush(Color.FromArgb(0xC0, color.R, color.G, color.B), Color.FromArgb(0x10, color.R, color.G, color.B), 0);
+            fade.Freeze();
+            dc.DrawRectangle(fade, null, new Rect(t0, top + rh * 0.5, Math.Max(0, t1 - t0), rh * 0.5));
         }
 
         if (s.Index == SelectedIndex) dc.DrawRectangle(null, SelectedPen, new Rect(x0 + 0.75, top + 0.75, Math.Max(0, x1 - x0 - 1.5), Math.Max(0, rh - 1.5)));
@@ -256,19 +265,65 @@ public sealed class TimelineView : FrameworkElement
         if ((hover && mHoverPart == Drag.TrimEnd) || (dragged && mDrag is Drag.TrimEnd or Drag.Slip))
             dc.DrawRectangle(EdgeBrush, null, new Rect(x1 - 3, top, 3, rh));
 
+        DrawBlendBar(dc, s, row, dpi);
+
         if (rh >= 11)
         {
             string tag = s.Tag ?? (s.FromTarget ? "T" : "S");
             string range = $"{clipStart:0.##}–{clipEnd:0.##} / {Math.Max(0, s.ClipFrames - 1)}";
+            // After the blend bar, so they don't overlap.
+            double lx = BlendWindow(s) is var (_, bto) ? Math.Max(x0, Math.Max(X(s.Start) + 6, X(bto))) : x0;
             var label = Text($"{s.Index + 1} {tag}  {s.Label}   {range}", Math.Min(11, rh - 3), dpi, Brushes.White);
-            if (label.Width > x1 - x0 - 6) label = Text($"{s.Index + 1} {tag} {s.Label}", Math.Min(11, rh - 3), dpi, Brushes.White);
-            if (label.Width <= x1 - x0 - 6)
-                dc.DrawText(label, new Point(x0 + 4, top + (rh - label.Height) / 2));
+            if (label.Width > x1 - lx - 6) label = Text($"{s.Index + 1} {tag} {s.Label}", Math.Min(11, rh - 3), dpi, Brushes.White);
+            if (label.Width <= x1 - lx - 6)
+                dc.DrawText(label, new Point(lx + 4, top + (rh - label.Height) / 2));
+        }
+    }
+
+    private TimelineSegment NextOf(TimelineSegment s) =>
+        Segments is { } segs && s.Index + 1 < segs.Count ? segs[s.Index + 1] : null;
+
+    private TimelineSegment PrevOf(TimelineSegment s) =>
+        Segments is { } segs && s.Index > 0 && s.Index - 1 < segs.Count ? segs[s.Index - 1] : null;
+
+    /// <summary>Blend window of an item (output frames), from the drag state while it is dragged.</summary>
+    private (float From, float To)? BlendWindow(TimelineSegment s)
+    {
+        if (s.Index <= 0) return null;
+        if (mBlendSeg != null && mBlendSeg.Index == s.Index) return (mBlendFrom, mBlendTo);
+        return (s.Start, Math.Max(s.Start, s.BlendEnd));
+    }
+
+    private (double Top, double Height) BlendBarRect(int row) => (RowsTop + row * RowH + 2, Math.Max(5, (RowH - 2) * 0.45));
+
+    /// <summary>TAE-style "Blend N" bar in the item's row.</summary>
+    private void DrawBlendBar(DrawingContext dc, TimelineSegment s, int row, double dpi)
+    {
+        if (BlendWindow(s) is not var (from, to)) return;
+        var (top, bh) = BlendBarRect(row);
+        double x0 = X(from), x1 = Math.Max(x0 + 6, X(to));
+        bool hot = (mBlendSeg != null && mBlendSeg.Index == s.Index) ||
+                   (mDrag == Drag.None && mHoverRow == row && mHoverPart is Drag.BlendStart or Drag.BlendEnd or Drag.BlendMove);
+        dc.DrawRoundedRectangle(BlendBrush, hot ? BlendHotPen : BlendPen, new Rect(x0, top, x1 - x0, bh), 3, 3);
+        if (bh >= 9)
+        {
+            var t = Text($"Blend {to - from:0.#}", Math.Min(10.5, bh - 1), dpi, Brushes.White);
+            if (t.Width <= x1 - x0 - 4) dc.DrawText(t, new Point(x0 + 3, top + (bh - t.Height) / 2));
         }
     }
 
     private void DrawReadout(DrawingContext dc, double dpi)
     {
+        if (mBlendSeg != null)
+        {
+            var bt = new FormattedText($"Blend {mBlendFrom:0} → {mBlendTo:0}   ({mBlendTo - mBlendFrom:0} frames)", CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight, Mono, 11, Brushes.White, dpi);
+            double bx = Math.Clamp(X(mDrag == Drag.BlendStart ? mBlendFrom : mBlendTo) + 8, 2, Math.Max(2, ActualWidth - bt.Width - 10));
+            double by = Math.Clamp(RowsTop + mBlendSeg.Index * RowH + (RowH - bt.Height) / 2, RowsTop, Math.Max(RowsTop, ActualHeight - bt.Height - 2));
+            dc.DrawRectangle(ReadoutBg, null, new Rect(bx - 4, by - 1, bt.Width + 8, bt.Height + 2));
+            dc.DrawText(bt, new Point(bx, by));
+            return;
+        }
         var s = mDragSeg;
         string text = mDrag switch
         {
@@ -327,6 +382,19 @@ public sealed class TimelineView : FrameworkElement
         }
         var s = SegAtRow(row);
         if (s == null) return Drag.Scrub;
+        // Blend bar (upper part of the row) before the trim edges.
+        if (BlendWindow(s) is var (bf, bt))
+        {
+            var (top, bh) = BlendBarRect(row);
+            double b0 = X(bf), b1 = Math.Max(b0 + 6, X(bt));
+            if (p.Y >= top - 1 && p.Y <= top + bh + 1 && p.X >= b0 - EdgeGrab && p.X <= b1 + EdgeGrab)
+            {
+                if (bt <= bf) return p.X >= b0 ? Drag.BlendEnd : Drag.BlendStart;   // zero length: drag out to the right
+                if (Math.Abs(p.X - b0) <= EdgeGrab) return Drag.BlendStart;
+                if (Math.Abs(p.X - b1) <= EdgeGrab) return Drag.BlendEnd;
+                return Drag.BlendMove;
+            }
+        }
         double x0 = X(s.Start), x1 = X(s.End);
         bool nearStart = Math.Abs(p.X - x0) <= EdgeGrab, nearEnd = Math.Abs(p.X - x1) <= EdgeGrab;
         if (nearStart && nearEnd) return p.X < (x0 + x1) / 2 ? Drag.TrimStart : Drag.TrimEnd;
@@ -352,6 +420,14 @@ public sealed class TimelineView : FrameworkElement
                 mDownFrame = (float)FrameAt(p.X);
                 TrimStarted?.Invoke(s.Index, mDrag switch { Drag.TrimStart => MainViewModel.TrimEdge.Start, Drag.TrimEnd => MainViewModel.TrimEdge.End, _ => MainViewModel.TrimEdge.Slip });
                 break;
+            case Drag.BlendStart or Drag.BlendEnd or Drag.BlendMove when s != null && BlendWindow(s) is var (f0, t0):
+                mFrozenLast = ViewLast;
+                mBlendSeg = s;
+                mBlendFrom0 = mBlendFrom = f0;
+                mBlendTo0 = mBlendTo = t0;
+                mDownFrame = (float)FrameAt(p.X);
+                BlendStarted?.Invoke(s.Index);
+                break;
             case Drag.Scrub:
                 if (s != null) SegmentClicked?.Invoke(s.Index);
                 ScrubStarted?.Invoke(this, EventArgs.Empty);
@@ -372,7 +448,8 @@ public sealed class TimelineView : FrameworkElement
             var part = FrameCount > 0 ? HitTest(p, out row) : Drag.None;
             Cursor = part switch
             {
-                Drag.RangeStart or Drag.RangeEnd or Drag.TrimStart or Drag.TrimEnd => Cursors.SizeWE,
+                Drag.RangeStart or Drag.RangeEnd or Drag.TrimStart or Drag.TrimEnd or Drag.BlendStart or Drag.BlendEnd => Cursors.SizeWE,
+                Drag.BlendMove => Cursors.SizeAll,
                 Drag.Slip => Cursors.ScrollWE,
                 _ => Cursors.Hand,
             };
@@ -386,7 +463,32 @@ public sealed class TimelineView : FrameworkElement
             case Drag.RangeStart: RangeStart = (int)Math.Min(ScrubFrame(p.X), RangeEnd ?? Last); break;
             case Drag.RangeEnd: RangeEnd = (int)Math.Max(ScrubFrame(p.X), RangeStart ?? 0); break;
             case Drag.TrimStart or Drag.TrimEnd or Drag.Slip: DragTrim(f); break;
+            case Drag.BlendStart or Drag.BlendEnd or Drag.BlendMove: DragBlend(f); break;
         }
+    }
+
+    private void DragBlend(double mouseFrame)
+    {
+        var s = mBlendSeg;
+        var prev = PrevOf(s);
+        if (prev == null) return;
+        float from = mBlendFrom0, to = mBlendTo0;
+        switch (mDrag)
+        {
+            case Drag.BlendStart: from = (float)Math.Round(mouseFrame); to = Math.Max(to, from); break;   // the right edge stays put
+            case Drag.BlendEnd: to = (float)Math.Round(mouseFrame); break;
+            default:
+                float d = (float)Math.Round(mouseFrame - mDownFrame);
+                from += d; to += d;
+                break;
+        }
+        (from, to) = TimelineSegment.ClampBlend(prev, s, from, to);
+        if (mDrag == Drag.BlendMove && to - from < mBlendTo0 - mBlendFrom0) to = Math.Min(from + (mBlendTo0 - mBlendFrom0), TimelineSegment.ClampBlend(prev, s, from, float.MaxValue).To);
+        if (from == mBlendFrom && to == mBlendTo) return;
+        mBlendFrom = from;
+        mBlendTo = to;
+        BlendChanged?.Invoke(s.Index, from, to, mDrag == Drag.BlendEnd);
+        InvalidateVisual();
     }
 
     private void DragTrim(double mouseFrame)
@@ -425,17 +527,20 @@ public sealed class TimelineView : FrameworkElement
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
-        bool trim = mDragSeg != null;
+        bool trim = mDragSeg != null, blend = mBlendSeg != null;
         mDrag = Drag.None;
         mDragSeg = null;
+        mBlendSeg = null;
         ReleaseMouseCapture();
         if (trim) TrimEnded?.Invoke();
+        if (blend) BlendEnded?.Invoke();
         InvalidateVisual();
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
         if (mDragSeg != null) { mDragSeg = null; mDrag = Drag.None; TrimEnded?.Invoke(); InvalidateVisual(); }
+        else if (mBlendSeg != null) { mBlendSeg = null; mDrag = Drag.None; BlendEnded?.Invoke(); InvalidateVisual(); }
         else mDrag = Drag.None;
         base.OnLostMouseCapture(e);
     }

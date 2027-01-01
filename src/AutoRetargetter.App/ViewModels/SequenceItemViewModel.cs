@@ -135,6 +135,34 @@ public sealed class SequenceItemViewModel : ObservableObject
 
     public string Range => $"{Model.StartFrame:0.##}–{(Model.EndFrame ?? ClipLast)?.ToString("0.##") ?? "end"}";
 
+    private TimelineSegment mSegment;
+    /// <summary>Where the item sits on the timeline (after a preview build).</summary>
+    public TimelineSegment Segment
+    {
+        get => mSegment;
+        set { mSegment = value; OnPropertyChanged(nameof(BlendFrom)); OnPropertyChanged(nameof(BlendTo)); OnPropertyChanged(nameof(HasBlend)); }
+    }
+
+    /// <summary>Sets the blend window (output frames) of this item; supplied by the main view model.</summary>
+    public Action<SequenceItemViewModel, float, float> BlendWindowSetter { get; set; }
+
+    /// <summary>False for the first item (nothing to blend from).</summary>
+    public bool HasBlend => mSegment != null && mSegment.Index > 0;
+
+    /// <summary>Output frame where the blend from the previous item starts (= the previous item's end on the timeline).</summary>
+    public float? BlendFrom
+    {
+        get => HasBlend ? MathF.Round(mSegment.Start, 2) : null;
+        set { if (HasBlend && value is float v && BlendTo is float to) BlendWindowSetter?.Invoke(this, v, Math.Max(v, to)); }
+    }
+
+    /// <summary>Output frame where the blend is complete (only this item plays after it).</summary>
+    public float? BlendTo
+    {
+        get => HasBlend ? MathF.Round(mSegment.BlendEnd, 2) : null;
+        set { if (HasBlend && value is float v && BlendFrom is float from) BlendWindowSetter?.Invoke(this, from, v); }
+    }
+
     public float BlendFrames
     {
         get => Model.BlendFrames;

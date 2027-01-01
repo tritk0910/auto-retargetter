@@ -121,6 +121,17 @@ Retargeting already keeps the turn (Master rotation copied, root motion cloned).
 * Read only: a DS3 character can be a source. `ExportTo` refuses a packfile template (target) with a clear message.
 * Checked: every animation of c0000 (4237, split anibnds), c5280 and a dozen other DS3 characters decodes.
 
+### Blend window (timeline / sequence grid)
+* TAE-style: item i blends in over output frames [from, to]. `from` = item i's start on the timeline = the
+  previous item's end (the previous item plays alone before it, and keeps playing past its end frame during the
+  blend, drawn as a fading tail in its row); `to` = `BlendEnd`. `MainViewModel.SetBlendWindow` sets the previous
+  item's `EndFrame` (`prevSeg.ClipFrame(from)`) and this item's `BlendFrames` (`(to - from) / seg.Scale`); neither
+  moves the previous item's start or changes this item's scale, so the segments stay valid during a drag.
+  Clamped by `TimelineSegment.ClampBlend` (at least one frame of the previous item, not past its clip end unless
+  it loops, at most this item's played length).
+* Timeline: the blend bar is the upper part of the row; drag its left edge (the right edge stays put), its right
+  edge, or the bar (both). The grid's Blend / → columns edit the same frames.
+
 ### Mixed sequences (`SequenceItem.FromTarget`)
 A sequence item can be an animation of the TARGET character, played as is. When the sequence has one,
 `BuildRetargetedRaw` puts every item on the target skeleton first (source items retargeted whole, target items

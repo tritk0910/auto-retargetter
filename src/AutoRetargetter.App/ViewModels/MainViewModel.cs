@@ -279,7 +279,17 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     private SequenceItemViewModel NewSequenceItem(SequenceItem model) =>
-        new(model, OnSequenceItemChanged, (item, prop) => RecordUndo($"Sequence {item.Index}: {prop}", $"seq:{item.Index}:{prop}"), () => FromChoices);
+        new(model, OnSequenceItemChanged, (item, prop) => RecordUndo($"Sequence {item.Index}: {prop}", $"seq:{item.Index}:{prop}"), () => FromChoices)
+        {
+            BlendWindowSetter = (item, from, to) =>
+            {
+                int i = Sequence.IndexOf(item);
+                if (i <= 0) return;
+                BeginUndoGesture($"Blend {item.Animation}");
+                try { SetBlendWindow(i, from, to); }
+                finally { EndUndoGesture(); }
+            },
+        };
 
     /// <summary>Adds an animation of the active source character (or of the target).</summary>
     private void AddSequenceItem(string anim, bool fromTarget = false)
@@ -326,6 +336,55 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     // ---------------------------------------------------- timeline trim (After Effects style layer edges)
+
+    // ---------------------------------------------------- blend window (TAE style: from frame → to frame)
+
+    /// <summary>
+    /// Puts the cross-fade into item <paramref name="index"/> on output frames <paramref name="from"/>…<paramref name="to"/>:
+    /// the previous item plays alone up to <paramref name="from"/> (its end frame), both play and blend until
+    /// <paramref name="to"/>, then only this item. Returns the window actually set (clamped), or null.
+    /// </summary>
+    public (float From, float To)? SetBlendWindow(int index, float from, float to)
+    {
+        var segs = Segments;
+        if (index <= 0 || index >= Sequence.Count || index >= segs.Count) return null;
+        var prevSeg = segs[index - 1];
+        var seg = segs[index];
+        (from, to) = TimelineSegment.ClampBlend(prevSeg, seg, from, to);
+        var prev = Sequence[index - 1];
+        var item = Sequence[index];
+        // Only the previous item's end and this item's blend length change: neither moves the previous item's
+        // start or this item's scale, so the same segments stay valid while dragging.
+        prev.EndFrame = prevSeg.ClipFrame(from);
+        item.BlendFrames = MathF.Round((to - from) / Math.Max(1e-6f, seg.Scale), 2);
+        return (from, to);
+    }
+
+    private int mBlendDrag = -1;
+
+    /// <summary>Starts a blend drag on the timeline (one undo step).</summary>
+    public void BeginBlendDrag(int index)
+    {
+        if (index <= 0 || index >= Sequence.Count) return;
+        BeginUndoGesture($"Blend {Sequence[index].Animation}");
+        mBlendDrag = index;
+        SelectedSequenceItem = Sequence[index];
+        IsPlaying = false;
+    }
+
+    /// <summary>Blend window dragged to <paramref name="from"/>…<paramref name="to"/>; the playhead shows the dragged edge.</summary>
+    public void SetBlendDrag(int index, float from, float to, bool showEnd)
+    {
+        var w = SetBlendWindow(index, from, to);
+        if (w != null) CurrentFrame = Math.Clamp(showEnd ? w.Value.To : w.Value.From, 0, Math.Max(0, FrameCount - 1));
+    }
+
+    public void EndBlendDrag()
+    {
+        if (mBlendDrag < 0) return;
+        mBlendDrag = -1;
+        EndUndoGesture();
+    }
 
     public enum TrimEdge { Start, End, Slip }
     private (int Index, TrimEdge Edge)? mTrim;

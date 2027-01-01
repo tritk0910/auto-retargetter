@@ -64,6 +64,9 @@ public partial class MainWindow : Window
         Timeline.TrimStarted += Vm.BeginSequenceTrim;
         Timeline.TrimChanged += Vm.SetSequenceTrim;
         Timeline.TrimEnded += Vm.EndSequenceTrim;
+        Timeline.BlendStarted += Vm.BeginBlendDrag;
+        Timeline.BlendChanged += Vm.SetBlendDrag;
+        Timeline.BlendEnded += Vm.EndBlendDrag;
         RestoreLayout();
         StartGl();
         Vm.LogInfo($"AutoRetargetter ready. {AppSettings.OodleStatus}. Sekiro folder: {settings.SekiroFolder}");
