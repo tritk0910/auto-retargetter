@@ -1,3 +1,4 @@
+using AutoRetargetter.Core.Havok;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -318,14 +319,32 @@ public sealed class RetargetProject
     {
         if (Target == null) throw new InvalidOperationException("Load a target character first.");
         if (Sequence.Count == 0) throw new InvalidOperationException("Pick a source animation.");
-        if (IsMixed)
+        // Partial source animations (bones without tracks) are retargeted one by one as well, so each keeps
+        // its own "no track = base animation" bones instead of the reference pose of a baked combo.
+        if (IsMixed || Sequence.Count > 1 && Sequence.Any(s => !s.FromTarget && GetItemClip(s).AnimatedBones?.Any(a => !a) == true))
         {
             // Mixed sequence: every item onto the target skeleton first (source items retargeted whole with their
             // own character's bone map, target items as they are), then the combo is baked on the target skeleton.
             var entries = Sequence.Select(s => Entry(s, s.FromTarget ? GetTargetClip(s.Animation) : RetargetClip(GetItemClip(s), s.SourceIndex))).ToList();
-            return Sequencer.Build(entries, null, Retarget.BlendCurve);
+            return WithBaseRanges(Sequencer.Build(entries, null, Retarget.BlendCurve));
         }
-        return RetargetClip(BuildSourceClip(0), 0);
+        return WithBaseRanges(RetargetClip(BuildSourceClip(0), 0));
+    }
+
+    /// <summary>
+    /// Bones with a base frame range follow their base pose on those frames of the whole sequence. Each target
+    /// bone's range comes from the first used source whose map has one (normally they are all the same map).
+    /// </summary>
+    private AnimationClip WithBaseRanges(AnimationClip clip)
+    {
+        var used = UsedSources.Count > 0 ? UsedSources : new List<int> { 0 };
+        var ranged = new BoneMap();
+        foreach (int i in used)
+            foreach (var e in Sources[i].BoneMap?.Entries ?? new List<BoneMapEntry>())
+                if (e.HasBaseRange && ranged[e.TargetBone] == null) ranged.Entries.Add(e);
+        if (ranged.Entries.Count == 0) return clip;
+        return Retargeter.ApplyBaseRanges(clip, ranged,
+            OptionsFor(used[0], string.IsNullOrEmpty(BaseAnimation) ? null : GetTargetClip(BaseAnimation)));
     }
 
     /// <summary>One clip of source <paramref name="source"/> onto the target skeleton.</summary>
@@ -333,15 +352,12 @@ public sealed class RetargetProject
     {
         var slot = Sources[source];
         var chr = slot.Assets ?? throw new InvalidOperationException("Load a source character first.");
-        if (Retarget.PassThroughSameSkeleton && IsSameSkeleton(source))
-            return new AnimationClip
-            {
-                Name = src.Name, Skeleton = Target.Skeleton, FrameDuration = src.FrameDuration,
-                Frames = src.Frames, AnimatedBones = src.AnimatedBones, RootMotion = src.RootMotion.Clone(),
-            };
         slot.BoneMap ??= BoneMapper.AutoMap(chr.Skeleton, Target.Skeleton);
-        return Retargeter.Retarget(src, Target.Skeleton, slot.BoneMap,
-            OptionsFor(source, string.IsNullOrEmpty(BaseAnimation) ? null : GetTargetClip(BaseAnimation)));
+        var options = OptionsFor(source, string.IsNullOrEmpty(BaseAnimation) ? null : GetTargetClip(BaseAnimation));
+        // Same skeleton: the animation unchanged, except bones the user set to follow a base pose.
+        if (Retarget.PassThroughSameSkeleton && IsSameSkeleton(source))
+            return Retargeter.PassThrough(src, Target.Skeleton, slot.BoneMap, options);
+        return Retargeter.Retarget(src, Target.Skeleton, slot.BoneMap, options);
     }
 
     /// <summary>Retarget options for source <paramref name="source"/> with the project's settings.</summary>
@@ -352,6 +368,7 @@ public sealed class RetargetProject
         {
             BaseAnimation = baseClip,
             BaseMode = Retarget.BaseMode,
+            ResolveBaseAnimation = name => Target?.FindAnimation(name) != null ? GetTargetClip(name) : null,
             HeightScale = GetHeightScale(source),
             CopyScale = Retarget.CopyScale,
             WeaponBone = Retarget.WeaponBone,
@@ -405,11 +422,43 @@ public sealed class RetargetProject
         if (Target == null) throw new InvalidOperationException("Load a target character first.");
         var baseFile = Target.FindAnimation(BaseAnimation ?? "") ?? Target.Animations.FirstOrDefault()
             ?? throw new InvalidOperationException("The target character has no animation to use as template.");
+        if (Havok.Packfile.IsPackfile(baseFile.ReadBytes()))
+            throw new NotSupportedException($"{Target.Name} uses Havok 2014 packfiles (Dark Souls III / Bloodborne): it can be a source, but exporting to it is not supported. Use a Sekiro or Elden Ring character as the target.");
         final ??= BuildFinal();
+        // The template only gives the file structure. One without root motion (an idle such as c7400 a000_003000
+        // has no hkaDefaultAnimatedReferenceFrame) has nowhere to write it: use another animation of the target.
+        string swapped = null;
+        if (!final.RootMotion.IsEmpty && !HasRootMotionFrame(Target, baseFile)
+            && Target.Animations.FirstOrDefault(a => a != baseFile && HasRootMotionFrame(Target, a)) is { } withMotion)
+        {
+            swapped = $"template {baseFile.Name} has no root motion; used {withMotion.Name} as template instead";
+            baseFile = withMotion;
+        }
         var template = Target.MaterializeAnimation(baseFile);
-        var result = HkxExporter.Export(final, template, Target.CompendiumPath, outputPath);
+        var result = HkxExporter.Export(final, template, Target.CompendiumPathFor(baseFile), outputPath);
+        if (swapped != null) result.Warnings.Insert(0, swapped);
         LastExportPath = outputPath;
         return result;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AnimationSourceFile, object> sHasRootMotionFrame = new();
+
+    /// <summary>True when the animation file has an hkaDefaultAnimatedReferenceFrame (where root motion is stored).</summary>
+    public static bool HasRootMotionFrame(CharacterAssets chr, AnimationSourceFile file)
+    {
+        if (file == null) return false;
+        return (bool)sHasRootMotionFrame.GetValue(file, f =>
+        {
+            try
+            {
+                if (Packfile.IsPackfile(f.ReadBytes())) return false;
+                var root = HkFile.Load(f.ReadBytes(), f.Compendium ?? chr.CompendiumBytes);
+                var (anim, _) = HkFile.FindAnimations(root).First();
+                return HkAccess.Deref(anim.Field("extractedMotion")) is Havoc.Objects.HkClass m
+                    && HkAccess.IsOfType(m.Type, "hkaDefaultAnimatedReferenceFrame");
+            }
+            catch { return false; }
+        });
     }
 
     // ------------------------------------------------------------------ persistence

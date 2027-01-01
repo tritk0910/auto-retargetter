@@ -448,13 +448,11 @@ public sealed partial class MainViewModel
     private static AnimationClip RetargetSingle(RetargetProject p, int slot, AnimationClip src, AnimationClip baseClip)
     {
         var s = p.Sources[slot];
-        if (p.Retarget.PassThroughSameSkeleton && p.IsSameSkeleton(slot))
-            return new AnimationClip
-            {
-                Name = src.Name, Skeleton = p.Target.Skeleton, FrameDuration = src.FrameDuration,
-                Frames = src.Frames, AnimatedBones = src.AnimatedBones, RootMotion = src.RootMotion.Clone(),
-            };
         s.BoneMap ??= BoneMapper.AutoMap(s.Assets.Skeleton, p.Target.Skeleton);
-        return Retargeter.Retarget(src, p.Target.Skeleton, s.BoneMap, p.OptionsFor(slot, baseClip));
+        var options = p.OptionsFor(slot, baseClip);
+        var clip = p.Retarget.PassThroughSameSkeleton && p.IsSameSkeleton(slot)
+            ? Retargeter.PassThrough(src, p.Target.Skeleton, s.BoneMap, options)
+            : Retargeter.Retarget(src, p.Target.Skeleton, s.BoneMap, options);
+        return Retargeter.ApplyBaseRanges(clip, s.BoneMap, options);
     }
 }

@@ -77,6 +77,70 @@ public sealed class BoneRowViewModel : ObservableObject
         }
     }
 
+    /// <summary>Size multiplier of the bone (1 = unchanged); applied while it is visible.</summary>
+    public float Scale
+    {
+        get => Entry.Scale ?? 1;
+        set
+        {
+            if (!(value > 0) || float.IsInfinity(value)) { OnPropertyChanged(); return; }
+            float? v = MathF.Abs(value - 1) < 1e-6f ? null : value;
+            if (Entry.Scale == v) return;
+            mOwner.BeforeEdit($"Scale {Entry.TargetBone}");
+            Entry.Scale = v;
+            Notify();
+            mOwner.OnRowChanged(this);
+        }
+    }
+
+    /// <summary>Gives the bone its own base animation / mode (null = the project's) and makes it follow it (rotation Base).</summary>
+    /// <param name="from">First output frame following the base (null with <paramref name="to"/> null = everywhere).</param>
+    /// <param name="blend">Frames blending in / out around the range.</param>
+    public void SetBase(string animation, BasePoseMode? mode, float? frame, bool followBase, int? from = null, int? to = null, int? blend = null)
+    {
+        var anim = string.IsNullOrWhiteSpace(animation) ? null : animation.Trim();
+        if (!(frame > 0)) frame = null;
+        if (from < 0) from = 0;
+        if (from != null && to != null && to < from) (from, to) = (to, from);
+        bool ranged = from != null || to != null;
+        if (!ranged || !(blend > 0)) blend = null;
+        // Everywhere: the bone stops being retargeted (Base). In a range: it keeps its retarget mode outside it
+        // (a Base bone gets back the mode auto-map would give it).
+        var rot = !followBase ? Entry.Rotation
+            : !ranged ? RotationMode.Base
+            : Entry.Rotation == RotationMode.Base && Entry.IsMapped ? mOwner.DefaultRotation(Entry) : Entry.Rotation;
+        if (Entry.BaseAnimation == anim && Entry.BaseMode == mode && Entry.BaseFrame == frame && Entry.Rotation == rot &&
+            Entry.BaseFrom == from && Entry.BaseTo == to && Entry.BaseBlend == blend) return;
+        mOwner.BeforeEdit($"Base pose {Entry.TargetBone}");
+        Entry.BaseAnimation = anim;
+        Entry.BaseMode = mode;
+        Entry.BaseFrame = frame;
+        Entry.BaseFrom = from;
+        Entry.BaseTo = to;
+        Entry.BaseBlend = blend;
+        if (Entry.Rotation != rot) { Entry.Rotation = rot; Entry.Match = MatchKind.Manual; }
+        Notify();
+        mOwner.OnRowChanged(this);
+    }
+
+    /// <summary>The bone's own base pose ("" = the project's base animation and mode).</summary>
+    public string BaseText => !Entry.HasOwnBase && !Entry.HasBaseRange ? "" :
+        (string.IsNullOrEmpty(Entry.BaseAnimation) ? "project" : Entry.BaseAnimation) + (Entry.BaseFrame is { } fr ? $" @{fr:0.##}" : "") +
+        (Entry.BaseMode is { } m ? " · " + m : "") + RangeText;
+
+    private string RangeText => !Entry.HasBaseRange ? "" :
+        $" [{Entry.BaseFrom?.ToString() ?? "start"}–{Entry.BaseTo?.ToString() ?? "end"}{(Entry.BaseBlend is { } b ? $" ±{b}" : "")}]";
+
+    public string BaseToolTip => Entry.HasBaseRange ?
+        $"Follows {(string.IsNullOrEmpty(Entry.BaseAnimation) ? "the project base animation" : Entry.BaseAnimation)}" +
+        $" ({Entry.BaseMode?.ToString() ?? "project mode"}{(Entry.BaseFrame is { } f1 ? $", from its frame {f1:0.##}" : "")})" +
+        $" on output frames {Entry.BaseFrom ?? 0}–{Entry.BaseTo?.ToString() ?? "end"}" +
+        (Entry.BaseBlend is { } b1 ? $", blending over {b1} frames" : "") + $"; retargeted ({Entry.Rotation}) elsewhere" :
+        !Entry.HasOwnBase ? "Project base animation" :
+        $"Own base pose: {(string.IsNullOrEmpty(Entry.BaseAnimation) ? "project base animation" : Entry.BaseAnimation)}, {(Entry.BaseMode?.ToString() ?? "project mode")}" +
+        (Entry.BaseFrame is { } f0 ? $", from frame {f0:0.##}" : "") +
+        (Entry.Rotation == RotationMode.Base || !Entry.IsMapped ? "" : " (used only while rotation is Base or the source has no track)");
+
     public MatchKind Match => Entry.Match;
 
     /// <summary>Colour category: Exact, Close (ignore-case/normalized), Fuzzy, Manual, Unmapped.</summary>
@@ -108,7 +172,16 @@ public sealed class BoneRowViewModel : ObservableObject
         OnPropertyChanged(nameof(Match));
         OnPropertyChanged(nameof(MatchCategory));
         OnPropertyChanged(nameof(MatchText));
+        OnPropertyChanged(nameof(BaseText));
+        OnPropertyChanged(nameof(Scale));
+        OnPropertyChanged(nameof(BaseToolTip));
     }
+}
+
+/// <summary>A per-bone base mode choice; Mode null = the project's base mode.</summary>
+public sealed record BaseModeOption(BasePoseMode? Mode, string Label)
+{
+    public override string ToString() => Label;
 }
 
 /// <summary>Bone mapping editor (right panel, first tab).</summary>
@@ -133,6 +206,59 @@ public sealed partial class BoneMappingViewModel : ObservableObject
     [ObservableProperty] private RotationMode bulkRotation = RotationMode.Base;
     [ObservableProperty] private TranslationMode bulkTranslation = TranslationMode.Target;
     [ObservableProperty] private string summary = "";
+
+    public const string ProjectBase = "(project base)";
+    /// <summary>Choices for "Base pose" of the selected rows: the project's base animation, then every target animation.</summary>
+    public List<string> BaseAnimationChoices { get; private set; } = new() { ProjectBase };
+    [ObservableProperty] private string bulkBaseAnimation = ProjectBase;
+    public static BaseModeOption[] BaseModeOptions { get; } =
+        new[] { new BaseModeOption(null, "Project mode") }
+            .Concat(Enum.GetValues<BasePoseMode>().Select(m => new BaseModeOption(m, m.ToString()))).ToArray();
+    [ObservableProperty] private BaseModeOption bulkBaseMode = BaseModeOptions[0];
+    [ObservableProperty] private float bulkScale = 0.5f;
+    /// <summary>Start frame on the base animation's timeline for "Follow base" (null = 0).</summary>
+    [ObservableProperty] private float? bulkBaseFrame;
+    /// <summary>Output frame range for "Follow base" (both empty = the whole animation) and blend frames around it.</summary>
+    [ObservableProperty] private int? bulkBaseFrom;
+    [ObservableProperty] private int? bulkBaseTo;
+    [ObservableProperty] private int? bulkBaseBlend = 5;
+
+    [RelayCommand] private void BaseFromCurrentFrame() => BulkBaseFrom = (int)MathF.Round(mMain.CurrentFrame);
+    [RelayCommand] private void BaseToCurrentFrame() => BulkBaseTo = (int)MathF.Round(mMain.CurrentFrame);
+
+    /// <summary>The rotation mode auto-map would give the entry (with the current map), for bones leaving Base.</summary>
+    internal RotationMode DefaultRotation(BoneMapEntry entry)
+    {
+        var p = mMain.Project;
+        if (p.Source == null || p.Target == null || p.BoneMap == null || !entry.IsMapped) return RotationMode.Local;
+        var copy = new BoneMap
+        {
+            SourceSkeleton = p.BoneMap.SourceSkeleton, TargetSkeleton = p.BoneMap.TargetSkeleton,
+            Entries = p.BoneMap.Entries.Select(e => new BoneMapEntry
+            {
+                TargetBone = e.TargetBone, SourceBone = e.SourceBone, Rotation = e.Rotation, Translation = e.Translation,
+                Match = e == entry ? MatchKind.None : MatchKind.Manual, Confidence = e.Confidence,
+            }).ToList(),
+        };
+        try { BoneMapper.AssignDefaultModes(copy, p.Source.Skeleton, p.Target.Skeleton, onlyAuto: true); }
+        catch { return RotationMode.Local; }
+        var r = copy[entry.TargetBone]?.Rotation ?? RotationMode.Local;
+        return r == RotationMode.Base ? RotationMode.Local : r;
+    }
+    /// <summary>Frame range of the chosen base animation, for the frame field's hint.</summary>
+    public string BulkBaseFrameHint
+    {
+        get
+        {
+            var p = mMain.Project;
+            var name = BulkBaseAnimation == ProjectBase ? p.BaseAnimation : BulkBaseAnimation;
+            var file = string.IsNullOrEmpty(name) ? null : p.Target?.FindAnimation(name);
+            if (file == null) return "Frame of the base animation the bones start at (empty = 0)";
+            try { return $"Frame of {name} the bones start at: 0…{p.GetTargetClip(name).FrameCount - 1} (empty = 0). FirstFrame holds it, FollowTime / Loop play from it."; }
+            catch { return "Frame of the base animation the bones start at (empty = 0)"; }
+        }
+    }
+    partial void OnBulkBaseAnimationChanged(string value) => OnPropertyChanged(nameof(BulkBaseFrameHint));
 
     /// <summary>Filtered view for the grid (created on first use, WPF only).</summary>
     public ICollectionView RowsView
@@ -179,6 +305,15 @@ public sealed partial class BoneMappingViewModel : ObservableObject
         SourceChoices = new List<string> { BoneRowViewModel.None };
         SourceChoices.AddRange(SourceBones);
         OnPropertyChanged(nameof(SourceChoices));
+        var baseChoices = new List<string> { ProjectBase };
+        if (p.Target != null) baseChoices.AddRange(p.Target.Animations.Select(a => a.Name));
+        if (!baseChoices.SequenceEqual(BaseAnimationChoices))
+        {
+            var keep = BulkBaseAnimation;
+            BaseAnimationChoices = baseChoices;
+            OnPropertyChanged(nameof(BaseAnimationChoices));
+            BulkBaseAnimation = baseChoices.Contains(keep) ? keep : ProjectBase;
+        }
         if (p.Target != null && p.BoneMap != null)
         {
             var skel = p.Target.Skeleton;
@@ -278,6 +413,31 @@ public sealed partial class BoneMappingViewModel : ObservableObject
 
     [RelayCommand]
     private void UnmapSelected(IList selected) => ForSelected(selected, r => r.SourceBone = null);
+
+    /// <summary>Selected bones get the size multiplier (e.g. a smaller L_Yari).</summary>
+    [RelayCommand]
+    private void SetScaleForSelected(IList selected)
+    {
+        if (!(BulkScale > 0)) { mMain.LogWarning("Scale must be greater than 0."); return; }
+        ForSelected(selected, r => r.Scale = BulkScale);
+    }
+
+    /// <summary>Selected bones follow the chosen target animation (and mode) instead of being retargeted.</summary>
+    [RelayCommand]
+    private void SetBaseForSelected(IList selected)
+    {
+        var anim = BulkBaseAnimation == ProjectBase ? null : BulkBaseAnimation;
+        if (anim != null && mMain.Project.Target?.FindAnimation(anim) == null)
+        {
+            mMain.LogWarning($"Target has no animation '{anim}'.");
+            return;
+        }
+        ForSelected(selected, r => r.SetBase(anim, BulkBaseMode?.Mode, BulkBaseFrame, followBase: true, BulkBaseFrom, BulkBaseTo, BulkBaseBlend));
+    }
+
+    /// <summary>Selected bones go back to the project's base animation and mode (their rotation mode is kept).</summary>
+    [RelayCommand]
+    private void ClearBaseForSelected(IList selected) => ForSelected(selected, r => r.SetBase(null, null, null, followBase: false));
 
     private void ForSelected(IList selected, Action<BoneRowViewModel> action)
     {

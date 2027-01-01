@@ -26,7 +26,15 @@ public sealed partial class CharacterViewModel : ObservableObject
     public int[] Depths { get; private set; } = Array.Empty<int>();
 
     public List<string> AllAnimations { get; private set; } = new();
-    public ObservableCollection<string> FilteredAnimations { get; } = new();
+    /// <summary>Animations shown in the list: in the selected TAE category and matching <see cref="Filter"/>.</summary>
+    public IReadOnlyList<string> FilteredAnimations { get; private set; } = new List<string>();
+
+    /// <summary>TAE categories of the character (aXXX prefix, e.g. a020), first "All".</summary>
+    public List<CategoryOption> Categories { get; private set; } = new() { CategoryOption.All };
+    /// <summary>The category picker is shown only when there is more than one category.</summary>
+    public bool HasCategories => Categories.Count > 2;
+    [ObservableProperty] private CategoryOption selectedCategory = CategoryOption.All;
+    partial void OnSelectedCategoryChanged(CategoryOption value) => ApplyFilter();
 
     public bool IsLoaded => Assets != null;
     public Skeleton Skeleton => Assets?.Skeleton;
@@ -36,6 +44,13 @@ public sealed partial class CharacterViewModel : ObservableObject
     partial void OnAssetsChanged(CharacterAssets value)
     {
         AllAnimations = value?.Animations.Select(a => a.Name).ToList() ?? new List<string>();
+        Categories = new List<CategoryOption> { CategoryOption.All };
+        if (value != null)
+            Categories.AddRange(value.Categories.Select(c => new CategoryOption(c.Category, $"{(c.Category.Length > 0 ? c.Category : "(other)")}  ({c.Count})")));
+        OnPropertyChanged(nameof(Categories));
+        OnPropertyChanged(nameof(HasCategories));
+        // Keep the category across reloads of the same character when it still exists.
+        SelectedCategory = Categories.FirstOrDefault(c => c.Key == SelectedCategory?.Key) ?? CategoryOption.All;
         Depths = value == null ? Array.Empty<int>() : ComputeDepths(value.Skeleton);
         Info = value == null
             ? "Not loaded"
@@ -52,10 +67,11 @@ public sealed partial class CharacterViewModel : ObservableObject
     public void ApplyFilter()
     {
         var f = (Filter ?? "").Trim();
-        FilteredAnimations.Clear();
-        foreach (var a in AllAnimations)
-            if (f.Length == 0 || a.Contains(f, StringComparison.OrdinalIgnoreCase))
-                FilteredAnimations.Add(a);
+        string cat = SelectedCategory?.Key;
+        FilteredAnimations = AllAnimations
+            .Where(a => (cat == null || AnimationSourceFile.CategoryOf(a) == cat) && (f.Length == 0 || a.Contains(f, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        OnPropertyChanged(nameof(FilteredAnimations));
     }
 
     public static int[] ComputeDepths(Skeleton s)
@@ -75,4 +91,11 @@ public sealed partial class CharacterViewModel : ObservableObject
             return n;
         }
     }
+}
+
+/// <summary>An entry of the TAE category picker (Key null = all animations).</summary>
+public sealed record CategoryOption(string Key, string Label)
+{
+    public static readonly CategoryOption All = new(null, "All categories");
+    public override string ToString() => Label;
 }

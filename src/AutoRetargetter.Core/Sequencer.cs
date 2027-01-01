@@ -147,7 +147,9 @@ public static class Sequencer
             Skeleton = skel,
             FrameDuration = dt,
             Frames = frames,
-            AnimatedBones = first.AnimatedBones,
+            // A bone is animated when any entry animates it.
+            AnimatedBones = Enumerable.Range(0, skel.BoneCount)
+                .Select(b => entries.Any(e => Retargeter.IsAnimated(e.Clip, b))).ToArray(),
             RootMotion = new RootMotion { Samples = rootMotion, Up = first.RootMotion.Up, Forward = first.RootMotion.Forward },
         };
     }

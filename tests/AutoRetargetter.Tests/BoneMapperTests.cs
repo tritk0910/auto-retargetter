@@ -35,7 +35,8 @@ public class BoneMapperTests
         Assert.Equal(TranslationMode.Target, map["Spine1"].Translation);
 
         Assert.Equal("Jaw", map["Jaw"].SourceBone);
-        Assert.Equal(RotationMode.World, map["Jaw"].Rotation); // parent differs (Jaw_Pivot vs Face_root chain)
+        // Parent differs (Jaw_Pivot vs Face_root chain) and the two jaws are turned 119° apart at rest: copy the change from rest.
+        Assert.Equal(RotationMode.WorldDelta, map["Jaw"].Rotation);
 
         Assert.Equal(TranslationMode.SourceScaled, map["Master"].Translation);
         Assert.Equal(TranslationMode.SourceScaled, map["Root"].Translation);

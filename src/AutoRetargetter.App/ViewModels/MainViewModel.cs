@@ -193,7 +193,10 @@ public sealed partial class MainViewModel : ObservableObject
             cvm.Model = model;
             int verts = model.Meshes.Sum(m => m.Positions.Length);
             int tris = model.Meshes.Sum(m => m.Indices.Length / 3);
-            cvm.ModelInfo = $"Model: {model.Meshes.Count} meshes · {verts:N0} verts · {tris:N0} tris · {model.Textures.Count} textures";
+            cvm.ModelInfo = verts == 0
+                // Player characters (c0000) keep the body in separate parts files: the chrbnd has bones only.
+                ? "Model has no mesh (body is in separate parts): skeleton only"
+                : $"Model: {model.Meshes.Count} meshes · {verts:N0} verts · {tris:N0} tris · {model.Textures.Count} textures";
             LogInfo($"{assets.Name} model loaded from {assets.ModelPath}: {verts:N0} vertices, {tris:N0} triangles ({sw.ElapsedMilliseconds} ms)");
             foreach (var w in model.Warnings) LogWarning($"{assets.Name} model: {w}");
             RequestFrameCamera?.Invoke();

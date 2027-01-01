@@ -61,6 +61,12 @@ public sealed class AnimationClip
     public static AnimationClip Load(string path, Skeleton skeleton, string compendiumPath = null)
     {
         var bytes = File.ReadAllBytes(path);
+        if (Packfile.IsPackfile(bytes))
+        {
+            var pc = Packfile.Read(bytes).ReadAnimation(skeleton);
+            pc.Name = Path.GetFileNameWithoutExtension(path);
+            return pc;
+        }
         var compendium = string.IsNullOrEmpty(compendiumPath) ? null : File.ReadAllBytes(compendiumPath);
         var root = HkFile.Load(bytes, compendium);
         var clip = FromRoot(root, skeleton);

@@ -324,6 +324,132 @@ if (args.Length >= 4 && args[0] == "yaw")
         Console.WriteLine($"f{f,4} yaw={y[f] * 180 / MathF.PI,8:0.0}  q=({q.X:0.000},{q.Y:0.000},{q.Z:0.000},{q.W:0.000})");
     }
 }
+if (args.Length >= 2 && args[0] == "decodeall")
+{
+    // decodeall <anibnd>...: loads each character and decodes every animation; prints failures grouped by message
+    foreach (var path in args.Skip(1))
+    {
+        try
+        {
+            var chr = CharacterAssets.Load(path);
+            var errors = new Dictionary<string, List<string>>();
+            int ok = 0;
+            foreach (var a in chr.Animations)
+            {
+                try { var c = chr.LoadAnimation(a); if (c.FrameCount == 0) throw new InvalidDataException("0 frames"); ok++; }
+                catch (Exception ex) { var m = ex.GetType().Name + ": " + ex.Message; if (!errors.TryGetValue(m, out var l)) errors[m] = l = new(); l.Add(a.Name); }
+            }
+            Console.WriteLine($"{Path.GetFileName(path)}: {chr.Skeleton.BoneCount} bones, {ok}/{chr.Animations.Count} decoded, model {(chr.ModelError ?? "ok")}");
+            foreach (var (m, l) in errors) Console.WriteLine($"   {l.Count} × {m} (e.g. {string.Join(", ", l.Take(3))})");
+        }
+        catch (Exception ex) { Console.WriteLine($"{Path.GetFileName(path)}: LOAD FAILED {ex.GetType().Name}: {ex.Message}"); }
+    }
+}
+
+if (args.Length >= 2 && args[0] == "pack")
+{
+    // pack <skeleton.hkx> [anim.hkx]: reads Havok packfiles (DS3) and prints what was decoded
+    var sk = AutoRetargetter.Core.Havok.Packfile.Read(File.ReadAllBytes(args[1]));
+    Console.WriteLine($"{sk.Version}, classes: {string.Join(", ", sk.Classes.Distinct())}");
+    var skel = sk.ReadSkeleton(args[1]);
+    Console.WriteLine($"skeleton '{skel.Name}': {skel.BoneCount} bones: {string.Join(" ", skel.BoneNames.Take(30))}");
+    var (_, pos) = skel.ToModelSpaceRT(skel.ReferencePose);
+    foreach (var n in new[] { "Master", "Pelvis", "Head", "R_Hand", "L_Foot" })
+        if (skel.IndexOf(n) is int i && i >= 0) Console.WriteLine($"  {n} parent {skel.ParentIndices[i]} model pos {pos[i]}");
+    if (args.Length >= 3)
+    {
+        var an = AutoRetargetter.Core.Havok.Packfile.Read(File.ReadAllBytes(args[2]));
+        Console.WriteLine($"anim classes: {string.Join(", ", an.Classes.Distinct())}");
+        var clip = an.ReadAnimation(skel);
+        Console.WriteLine($"{clip.FrameCount} frames @ {clip.FramesPerSecond:0.#} fps, {clip.AnimatedBones.Count(x => x)} tracks, root motion {clip.RootMotion.Samples.Length} samples, end {(clip.RootMotion.IsEmpty ? default : clip.RootMotion.Samples[^1])}");
+        // Smoothness: worst rotation step between frames, and quaternion norms before normalization are not kept; check deltas.
+        double worst = 0; string wb = "";
+        for (int f = 1; f < clip.FrameCount; f++)
+            for (int b = 0; b < skel.BoneCount; b++)
+            {
+                double a = 2 * Math.Acos(Math.Min(1, Math.Abs(System.Numerics.Quaternion.Dot(clip.Frames[f][b].Rotation, clip.Frames[f - 1][b].Rotation)))) * 180 / Math.PI;
+                if (a > worst) { worst = a; wb = $"{skel.BoneNames[b]} @{f}"; }
+            }
+        Console.WriteLine($"worst per-frame rotation step {worst:0.0}° ({wb})");
+        foreach (var bn in new[] { "R_UpperArm", "Root", "Spine" })
+        {
+            int bi = skel.IndexOf(bn);
+            if (bi < 0) continue;
+            Console.WriteLine($"{bn} steps: " + string.Join(" ", Enumerable.Range(1, clip.FrameCount - 1).Select(f =>
+                (2 * Math.Acos(Math.Min(1, Math.Abs(System.Numerics.Quaternion.Dot(clip.Frames[f][bi].Rotation, clip.Frames[f - 1][bi].Rotation)))) * 180 / Math.PI).ToString("0"))));
+            Console.WriteLine($"{bn} translation f0 {clip.Frames[0][bi].Translation} f50 {clip.Frames[Math.Min(50, clip.FrameCount - 1)][bi].Translation}");
+        }
+        int pel = skel.IndexOf("Pelvis");
+        if (pel >= 0) Console.WriteLine($"Pelvis t frame0 {clip.Frames[0][pel].Translation}, last {clip.Frames[^1][pel].Translation}");
+    }
+}
+
+if (args.Length >= 3 && args[0] == "bndextract")
+{
+    // bndextract <bnd(.dcx)> <outDir> [nameFilter]: writes the files of a BND4 (DCX handled by SoulsFormats)
+    OodleLocator.EnsureLoaded(Path.GetDirectoryName(Path.GetFullPath(args[1])));
+    var bnd = SoulsFormats.BND4.Read(args[1]);
+    Directory.CreateDirectory(args[2]);
+    int n = 0;
+    foreach (var f in bnd.Files)
+    {
+        var name = Path.GetFileName(f.Name.Replace('\\', '/'));
+        if (args.Length >= 4 && !name.Contains(args[3], StringComparison.OrdinalIgnoreCase)) continue;
+        if (n++ < 40) Console.WriteLine($"{f.ID,8} {f.Bytes.Length,10} {f.Name}");
+        File.WriteAllBytes(Path.Combine(args[2], name), f.Bytes);
+    }
+    Console.WriteLine($"{n} of {bnd.Files.Count} files written");
+}
+
+if (args.Length >= 7 && args[0] == "bonescale")
+{
+    // bonescale <srcAnibnd> <dstAnibnd> <anim> <base> <bone> <scale>: the bone's scale per frame before / after
+    var p = new RetargetProject();
+    p.LoadSource(args[1]); p.LoadTarget(args[2]);
+    p.BaseAnimation = args[4];
+    p.Sequence.Add(new SequenceItem { Animation = args[3] });
+    var before = p.BuildFinal();
+    p.BoneMap[args[5]].Scale = float.Parse(args[6], System.Globalization.CultureInfo.InvariantCulture);
+    var after = p.BuildFinal();
+    int b = after.Skeleton.IndexOf(args[5]);
+    Console.WriteLine($"same skeleton {p.SameSkeleton}; {args[5]} scale X per frame (before → after):");
+    Console.WriteLine(string.Join(" ", Enumerable.Range(0, after.FrameCount).Where(f => f % Math.Max(1, after.FrameCount / 12) == 0)
+        .Select(f => $"{before.Frames[f][b].Scale.X:0.###}→{after.Frames[f][b].Scale.X:0.###}")));
+}
+
+if (args.Length >= 6 && args[0] == "basebones")
+{
+    // basebones <srcAnibnd> <dstAnibnd> <anim> <ownBase> <boneSubstring>: bones whose name contains the text follow
+    // <ownBase> (first frame); prints how far they and the other bones are from the source / that base.
+    var p = new RetargetProject();
+    p.LoadSource(args[1]); p.LoadTarget(args[2]);
+    p.BaseAnimation = args[4];
+    p.Sequence.Add(new SequenceItem { Animation = args[3] });
+    var sel = p.BoneMap.Entries.Where(e => e.TargetBone.Contains(args[5])).ToList();
+    Console.WriteLine($"same skeleton: {p.SameSkeleton}; Base bones from auto-map: {p.BoneMap.Entries.Count(e => e.Rotation == RotationMode.Base)}; selected {sel.Count}: {string.Join(" ", sel.Select(e => e.TargetBone))}");
+    foreach (var e in sel) { e.Rotation = RotationMode.Base; e.BaseAnimation = args[4]; e.BaseMode = BasePoseMode.FirstFrame; }
+    var clip = p.BuildFinal();
+    var src = p.GetSourceClip(args[3]); var bas = p.GetTargetClip(args[4]);
+    double selErr = 0, otherErr = 0;
+    for (int f = 0; f < Math.Min(clip.FrameCount, src.FrameCount); f++)
+        for (int b = 0; b < clip.Skeleton.BoneCount; b++)
+        {
+            bool isSel = sel.Any(e => e.TargetBone == clip.Skeleton.BoneNames[b]);
+            var want = isSel ? bas.Frames[0][b].Rotation : src.Frames[f][src.Skeleton.IndexOf(clip.Skeleton.BoneNames[b])].Rotation;
+            double a = 2 * Math.Acos(Math.Min(1, Math.Abs(System.Numerics.Quaternion.Dot(clip.Frames[f][b].Rotation, want)))) * 180 / Math.PI;
+            if (isSel) selErr = Math.Max(selErr, a); else otherErr = Math.Max(otherErr, a);
+        }
+    Console.WriteLine($"{clip.FrameCount} frames: selected bones vs base {selErr:0.000}°, other bones vs source {otherErr:0.000}°");
+}
+
+if (args.Length >= 2 && args[0] == "rmframes")
+{
+    // rmframes <anibnd>: animations whose file has no hkaDefaultAnimatedReferenceFrame (no place for root motion)
+    var chr = CharacterAssets.Load(args[1]);
+    var missing = chr.Animations.Where(a => !RetargetProject.HasRootMotionFrame(chr, a)).Select(a => a.Name).ToList();
+    Console.WriteLine($"{missing.Count}/{chr.Animations.Count} without a reference frame: {string.Join(", ", missing.Take(40))}");
+}
+
 if (args.Length >= 6 && args[0] == "export")
 {
     // export <srcAnibnd> <dstAnibnd> <anim> <base> <out.hkx> [--follow]
@@ -335,6 +461,23 @@ if (args.Length >= 6 && args[0] == "export")
     var r = p.ExportTo(args[5]);
     var fin = p.BuildFinal();
     Console.WriteLine($"{args[5]}: {r.Frames} frames, {r.Tracks} tracks, follow={p.Export.FollowRotation}, end yaw {fin.RootMotion.Samples[^1].W * 180 / MathF.PI:0.0}°");
+    // Read the file back (with the template's compendium) and compare with what was written.
+    var tmpl = p.Target.FindAnimation(p.BaseAnimation);
+    var back = AnimationClip.Load(args[5], p.Target.Skeleton, p.Target.CompendiumPathFor(tmpl));
+    double worst = 0, worstPos = 0;
+    for (int f = 0; f < Math.Min(back.FrameCount, fin.FrameCount); f++)
+        for (int b = 0; b < fin.Skeleton.BoneCount; b++)
+        {
+            var q1 = fin.Frames[f][b].Rotation; var q2 = back.Frames[f][b].Rotation;
+            worst = Math.Max(worst, 2 * Math.Acos(Math.Min(1, Math.Abs(System.Numerics.Quaternion.Dot(q1, q2)))) * 180 / Math.PI);
+            worstPos = Math.Max(worstPos, (fin.Frames[f][b].Translation - back.Frames[f][b].Translation).Length());
+        }
+    Console.WriteLine($"read back: {back.FrameCount} frames @ {back.FramesPerSecond:0.#} fps, worst rotation {worst:0.000}°, worst translation {worstPos:0.0000} m");
+    foreach (var w in r.Warnings) Console.WriteLine($"warning: {w}");
+    double worstRm = 0;
+    for (int f = 0; f < fin.FrameCount; f++)
+        worstRm = Math.Max(worstRm, (fin.SampleRootMotion(f) - back.SampleRootMotion(f)).Length());
+    Console.WriteLine($"root motion: written end {fin.SampleRootMotion(fin.FrameCount - 1)}, read back end {back.SampleRootMotion(back.FrameCount - 1)}, worst diff {worstRm:0.0000}");
 }
 // bones <anibnd|folder> <regex> [anim] [frame]: matching bones with parent chain, model-space position (ref pose or an animation frame) and scale.
 if (args.Length >= 3 && args[0] == "bones")
@@ -493,4 +636,149 @@ if (args.Length >= 4 && args[0] == "drawn")
     foreach (int b in WeaponFit.StorageBones(src.Skeleton, w)) Console.WriteLine($"source {src.Skeleton.BoneNames[b]}: {Track(src, b)}");
     Console.WriteLine($"target {w}: {Track(clip, clip.Skeleton.IndexOf(w))}");
     foreach (int b in WeaponFit.StorageBones(clip.Skeleton, w)) Console.WriteLine($"target {clip.Skeleton.BoneNames[b]}: {Track(clip, b)}");
+}
+// tae <anibnd>: TAE files (categories) in an anibnd: id, animation count and the first animation ids / names / imports.
+if (args.Length >= 2 && args[0] == "tae")
+{
+    OodleLocator.EnsureLoaded(Path.GetDirectoryName(Path.GetFullPath(args[1])));
+    var bnd = SoulsFormats.BND4.Read(args[1]);
+    foreach (var f in bnd.Files.Where(f => f.Name.EndsWith(".tae", StringComparison.OrdinalIgnoreCase)))
+    {
+        try
+        {
+            var tae = SoulsFormats.TAE.Read(f.Bytes);
+            var first = tae.Animations.Take(4).Select(a =>
+            {
+                string imp = a.MiniHeader switch
+                {
+                    SoulsFormats.TAE.Animation.AnimMiniHeader.ImportOtherAnim io => $" imp→{io.ImportFromAnimID}",
+                    SoulsFormats.TAE.Animation.AnimMiniHeader.Standard st when st.ImportsHKX => $" hkx→{st.ImportHKXSourceAnimID}",
+                    _ => "",
+                };
+                return $"{a.ID}'{a.AnimFileName}'{imp}";
+            });
+            Console.WriteLine($"{Path.GetFileName(f.Name),-10} id={tae.ID} fmt={tae.Format} anims={tae.Animations.Count}  {string.Join("  ", first)}");
+        }
+        catch (Exception ex) { Console.WriteLine($"{Path.GetFileName(f.Name)}: {ex.GetType().Name} {ex.Message}"); }
+    }
+}
+// cats <anibnd> [perCategory]: TAE categories with counts, decoding the first animation(s) of each.
+if (args.Length >= 2 && args[0] == "cats")
+{
+    var chr = CharacterAssets.Load(args[1]);
+    int per = args.Length > 2 ? int.Parse(args[2]) : 1, bad = 0;
+    foreach (var (cat, count) in chr.Categories)
+    {
+        var sample = chr.Animations.Where(a => a.Category == cat).Take(per).ToList();
+        var msgs = sample.Select(a =>
+        {
+            try
+            {
+                var c = chr.LoadAnimation(a);
+                bool finite = c.Frames.All(f => f.All(t => float.IsFinite(t.Translation.X) && float.IsFinite(t.Rotation.W)));
+                if (!finite) bad++;
+                return $"{a.Name} {c.FrameCount}f{(finite ? "" : " NaN!")}";
+            }
+            catch (Exception ex) { bad++; return $"{a.Name} FAIL {ex.GetType().Name}: {ex.Message}"; }
+        });
+        Console.WriteLine($"{cat,-6} {count,5}  [{sample.FirstOrDefault()?.Package ?? "main"}] {string.Join("; ", msgs)}");
+    }
+    Console.WriteLine($"{chr.Animations.Count} animations, {chr.Categories.Count} categories, {bad} failed");
+}
+// tracks <anibnd> <anim>: which bones the animation animates (the rest stay at the reference pose).
+if (args.Length >= 3 && args[0] == "tracks")
+{
+    var chr = CharacterAssets.Load(args[1]);
+    var clip = chr.LoadAnimation(chr.FindAnimation(args[2]) ?? throw new ArgumentException(args[2] + " not found"));
+    var sk = chr.Skeleton;
+    var on = Enumerable.Range(0, sk.BoneCount).Where(b => clip.AnimatedBones[b]).ToList();
+    Console.WriteLine($"{args[2]}: {clip.FrameCount} frames, {on.Count}/{sk.BoneCount} bones animated");
+    Console.WriteLine("animated: " + string.Join(" ", on.Select(b => sk.BoneNames[b])));
+    // Bones that never move from the reference pose although animated.
+    var still = on.Where(b => clip.Frames.All(f => MathF.Abs(System.Numerics.Quaternion.Dot(f[b].Rotation, sk.ReferencePose[b].Rotation)) > 0.99999f)).Select(b => sk.BoneNames[b]);
+    Console.WriteLine("animated but at reference rotation: " + string.Join(" ", still));
+}
+// hkdump <anibnd> <anim>: the Havok object tree of an animation inside a character (with its compendium).
+if (args.Length >= 3 && args[0] == "hkdump")
+{
+    var chr = CharacterAssets.Load(args[1]);
+    var a = chr.FindAnimation(args[2]) ?? throw new ArgumentException(args[2] + " not found");
+    AutoRetargetter.Core.Havok.HkDump.Write(AutoRetargetter.Core.Havok.HkFile.Load(a.ReadBytes(), a.Compendium ?? chr.CompendiumBytes), Console.Out, 4);
+}
+// dirdiff <source> <target> <anim> <base> [frame]: for mapped bone → mapped child pairs, the angle between the source's
+// and the retargeted target's bone direction in model space (0 = same pose), plus the reference-pose angle.
+if (args.Length >= 5 && args[0] == "dirdiff")
+{
+    var p = new RetargetProject();
+    p.LoadSource(args[1]); p.LoadTarget(args[2]);
+    p.BaseAnimation = args[4];
+    p.Sequence.Add(new SequenceItem { Animation = args[3] });
+    var src = p.BuildSourceClip();
+    var dst = p.BuildRetargetedRaw();
+    var ss = src.Skeleton; var ts = dst.Skeleton;
+    var srcIdx = p.BoneMap.Resolve(ss, ts);
+    var (_, sRef) = ss.ToModelSpaceRT(ss.ReferencePose);
+    var (_, tRef) = ts.ToModelSpaceRT(ts.ReferencePose);
+    var pairs = new List<(int t, int c)>();
+    for (int c = 0; c < ts.BoneCount; c++)
+    {
+        int t = ts.ParentIndices[c];
+        if (t >= 0 && srcIdx[t] >= 0 && srcIdx[c] >= 0 && (tRef[c] - tRef[t]).Length() > 0.03f) pairs.Add((t, c));
+    }
+    float Ang(System.Numerics.Vector3 a, System.Numerics.Vector3 b) =>
+        a.Length() < 1e-5f || b.Length() < 1e-5f ? 0 : MathF.Acos(Math.Clamp(System.Numerics.Vector3.Dot(System.Numerics.Vector3.Normalize(a), System.Numerics.Vector3.Normalize(b)), -1, 1)) * 180 / MathF.PI;
+    var frames = args.Length > 5 ? new[] { int.Parse(args[5]) } : Enumerable.Range(0, dst.FrameCount).ToArray();
+    var rows = pairs.Select(pc =>
+    {
+        int st = srcIdx[pc.t], sc = srcIdx[pc.c];
+        float refA = Ang(sRef[sc] - sRef[st], tRef[pc.c] - tRef[pc.t]);
+        float sum = 0, max = 0;
+        foreach (int f in frames)
+        {
+            var (_, sp) = ss.ToModelSpaceRT(src.Frames[f]);
+            var (_, tp) = ts.ToModelSpaceRT(dst.Frames[f]);
+            float a = Ang(sp[sc] - sp[st], tp[pc.c] - tp[pc.t]);
+            sum += a; max = Math.Max(max, a);
+        }
+        var e = p.BoneMap[ts.BoneNames[pc.t]];
+        return (name: $"{ts.BoneNames[pc.t]}→{ts.BoneNames[pc.c]}", mode: $"{e?.Rotation}/{(src.AnimatedBones[st] ? "anim" : "REF")}", avg: sum / frames.Length, max, refA);
+    }).OrderByDescending(r => r.avg).ToList();
+    foreach (var r in rows.Take(args.Length > 6 ? int.Parse(args[6]) : 30))
+        Console.WriteLine($"{r.name,-34} {r.mode,-14} avg {r.avg,6:0.0}°  max {r.max,6:0.0}°  ref {r.refA,6:0.0}°");
+}
+// heights <source> <target> <anim> <base>: pelvis height (÷ reference hip height) and lowest toe per frame, source vs target.
+if (args.Length >= 5 && args[0] == "heights")
+{
+    var p = new RetargetProject();
+    p.LoadSource(args[1]); p.LoadTarget(args[2]);
+    p.BaseAnimation = args[4];
+    p.Sequence.Add(new SequenceItem { Animation = args[3] });
+    var src = p.BuildSourceClip();
+    var dst = p.BuildRetargetedRaw();
+    string Row(AnimationClip c, int f)
+    {
+        var sk = c.Skeleton;
+        var (_, pos) = sk.ToModelSpaceRT(c.Frames[f]);
+        var (_, rp) = sk.ToModelSpaceRT(sk.ReferencePose);
+        int pel = sk.IndexOf("Pelvis");
+        float toe = new[] { "L_Toe0", "R_Toe0", "L_Foot", "R_Foot" }.Select(sk.IndexOf).Where(i => i >= 0).Min(i => pos[i].Y);
+        int sp = sk.IndexOf("Spine"), nk = sk.IndexOf("Neck");
+        return $"pelvis {pos[pel].Y:0.00} ({pos[pel].Y / rp[pel].Y:0.00}×) lowest foot {toe:0.00} spine-pelvis {(pos[sp] - pos[pel]).Length() * 100:0}cm neck {pos[nk].X:0.00},{pos[nk].Y:0.00},{pos[nk].Z:0.00}";
+    }
+    Console.WriteLine($"height scale {p.GetHeightScale(0) ?? Retargeter.AutoHeightScale(src.Skeleton, dst.Skeleton):0.000}");
+    for (int f = 0; f < dst.FrameCount; f += Math.Max(1, dst.FrameCount / 9))
+        Console.WriteLine($"{f,4}: source {Row(src, f)}   target {Row(dst, f)}");
+}
+// mapmodes <source> <target> [mode]: mapping rows (optionally only one rotation mode) with the rest-pose angle between the two bones.
+if (args.Length >= 3 && args[0] == "mapmodes")
+{
+    var ss = CharacterAssets.Load(args[1]).Skeleton; var ts = CharacterAssets.Load(args[2]).Skeleton;
+    var map = BoneMapper.AutoMap(ss, ts);
+    var (sr, _) = ss.ToModelSpaceRT(ss.ReferencePose); var (tr, _) = ts.ToModelSpaceRT(ts.ReferencePose);
+    foreach (var e in map.Entries.Where(e => e.IsMapped && (args.Length < 4 || e.Rotation.ToString() == args[3])))
+    {
+        var q1 = sr[ss.IndexOf(e.SourceBone)]; var q2 = tr[ts.IndexOf(e.TargetBone)];
+        float ang = 2 * MathF.Acos(Math.Min(1, MathF.Abs(System.Numerics.Quaternion.Dot(q1, q2)))) * 180 / MathF.PI;
+        Console.WriteLine($"{e.TargetBone,-22} ← {e.SourceBone,-22} {e.Rotation,-10} {e.Translation,-12} {e.Match,-10} rest {ang:0.0}°");
+    }
 }

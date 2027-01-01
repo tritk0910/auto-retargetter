@@ -10,6 +10,10 @@
 
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolVis" />
+        <!-- Long lists (Elden Ring / Nightreign c0000 has 7500+ animations): only create the visible rows. -->
+        <ItemsPanelTemplate x:Key="VirtualPanel">
+            <VirtualizingStackPanel VirtualizationMode="Recycling" />
+        </ItemsPanelTemplate>
         <ctl:InverseBoolConverter x:Key="InverseBool" />
         <ctl:NotNullConverter x:Key="NotNull" />
         <ctl:EnumIsConverter x:Key="EnumIs" />
@@ -190,6 +194,12 @@
                                            Text="{Binding Source.FilteredAnimations.Count, StringFormat={}{0} anims}" />
                                 <TextBox x:Name="SourceFilterBox" Text="{Binding Source.Filter, UpdateSourceTrigger=PropertyChanged, Delay=120}" ToolTip="e.g. 3026 (Ctrl+F)" />
                             </DockPanel>
+                            <DockPanel Margin="0,0,0,3" Visibility="{Binding Source.HasCategories, Converter={StaticResource BoolVis}}">
+                                <TextBlock Text="Category" Style="{StaticResource Label}" />
+                                <ComboBox ItemsSource="{Binding Source.Categories}" SelectedItem="{Binding Source.SelectedCategory}" FontFamily="Consolas"
+                                          MaxDropDownHeight="400" IsTextSearchEnabled="True" ItemsPanel="{StaticResource VirtualPanel}"
+                                          ToolTip="TAE category: the aXXX part of the animation name (a020_030000 is in a020). Elden Ring / Nightreign keep each category in its own TAE file (a20.tae)." />
+                            </DockPanel>
                             <ListBox x:Name="SourceAnimList" Height="230" SelectionMode="Extended"
                                      ItemsSource="{Binding Source.FilteredAnimations}" SelectedItem="{Binding SelectedSourceAnimation}"
                                      VirtualizingPanel.IsVirtualizing="True" FontFamily="Consolas" MouseDoubleClick="SourceAnimList_MouseDoubleClick"
@@ -231,7 +241,7 @@
                                     <RowDefinition />
                                 </Grid.RowDefinitions>
                                 <TextBlock Text="Base animation" Style="{StaticResource Label}" />
-                                <ComboBox Grid.Column="1" IsEditable="True" IsTextSearchEnabled="True" ItemsSource="{Binding TargetAnimations}"
+                                <ComboBox Grid.Column="1" IsEditable="True" IsTextSearchEnabled="True" ItemsSource="{Binding TargetAnimations}" ItemsPanel="{StaticResource VirtualPanel}"
                                           Text="{Binding BaseAnimation, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" MaxDropDownHeight="400"
                                           ToolTip="Target animation used as export template; also provides poses for unmapped bones (weapons, wires…)" />
                                 <TextBlock Grid.Row="1" Text="Base pose" Style="{StaticResource Label}" Margin="0,3,6,0" />
@@ -281,7 +291,7 @@
                             <DockPanel Margin="0,4,0,0">
                                 <Button DockPanel.Dock="Right" Content="Add target anim" Command="{Binding AddTargetToSequenceCommand}" Margin="4,0,0,0"
                                         ToolTip="Append an animation of the TARGET character, played as is (not retargeted), e.g. to mix Isshin's own moves into a retargeted combo" />
-                                <ComboBox IsEditable="True" IsTextSearchEnabled="True" ItemsSource="{Binding TargetAnimations}" FontFamily="Consolas" MaxDropDownHeight="360"
+                                <ComboBox IsEditable="True" IsTextSearchEnabled="True" ItemsSource="{Binding TargetAnimations}" ItemsPanel="{StaticResource VirtualPanel}" FontFamily="Consolas" MaxDropDownHeight="360"
                                           Text="{Binding TargetAnimationToAdd, UpdateSourceTrigger=PropertyChanged}" ToolTip="Target animation to add" />
                             </DockPanel>
                             <DockPanel Margin="0,5,0,0">
@@ -460,6 +470,42 @@
                                 <Button Content="Set translation" Command="{Binding Mapping.SetTranslationForSelectedCommand}" CommandParameter="{Binding SelectedItems, ElementName=BoneGrid}" Margin="0,3,4,0" />
                                 <Button Content="Unmap" Command="{Binding Mapping.UnmapSelectedCommand}" CommandParameter="{Binding SelectedItems, ElementName=BoneGrid}" Margin="0,3,4,0" />
                             </WrapPanel>
+                            <WrapPanel Margin="0,0,0,4">
+                                <TextBlock Text="Base pose:" Style="{StaticResource Label}" />
+                                <ComboBox x:Name="BulkBaseAnimCombo" ItemsSource="{Binding Mapping.BaseAnimationChoices}" SelectedItem="{Binding Mapping.BulkBaseAnimation}"
+                                          ItemsPanel="{StaticResource VirtualPanel}" IsEditable="True" IsTextSearchEnabled="True" Width="120" Margin="0,0,3,0"
+                                          ToolTip="Target animation the selected bones take their pose from" />
+                                <ComboBox ItemsSource="{x:Static vm:BoneMappingViewModel.BaseModeOptions}" SelectedItem="{Binding Mapping.BulkBaseMode}" Width="96" Margin="0,0,3,0"
+                                          ToolTip="First frame (hold), FollowTime (play alongside), Loop, or ReferencePose" />
+                                <TextBlock Text="Frame" Style="{StaticResource Label}" Margin="2,0,3,0" />
+                                <TextBox Text="{Binding Mapping.BulkBaseFrame, UpdateSourceTrigger=LostFocus, TargetNullValue='', StringFormat=0.##}" Width="44" Margin="0,0,3,0"
+                                         ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" ToolTip="{Binding Mapping.BulkBaseFrameHint}" />
+                                <Button Content="Follow base" Command="{Binding Mapping.SetBaseForSelectedCommand}" CommandParameter="{Binding SelectedItems, ElementName=BoneGrid}" Margin="0,0,4,0"
+                                        ToolTip="Selected bones stop being retargeted (rotation Base) and take their pose from this animation" />
+                                <Button Content="Reset base" Command="{Binding Mapping.ClearBaseForSelectedCommand}" CommandParameter="{Binding SelectedItems, ElementName=BoneGrid}"
+                                        ToolTip="Selected bones go back to the project's base animation and mode (rotation mode unchanged)" />
+                            </WrapPanel>
+                            <WrapPanel Margin="0,0,0,4">
+                                <TextBlock Text="Only frames:" Style="{StaticResource Label}"
+                                           ToolTip="Output frames (the timeline below the viewport) where the bones follow the base pose; elsewhere they follow the source. Both empty = the whole animation." />
+                                <TextBox Text="{Binding Mapping.BulkBaseFrom, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" Width="44" Margin="0,0,1,0"
+                                         ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" ToolTip="First frame following the base (empty = from the start)" />
+                                <Button Content="⌖" Command="{Binding Mapping.BaseFromCurrentFrameCommand}" Padding="4,0" Margin="0,0,3,0" ToolTip="From = current frame" />
+                                <TextBlock Text="–" Margin="0,0,3,0" VerticalAlignment="Center" />
+                                <TextBox Text="{Binding Mapping.BulkBaseTo, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" Width="44" Margin="0,0,1,0"
+                                         ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" ToolTip="Last frame following the base (empty = to the end)" />
+                                <Button Content="⌖" Command="{Binding Mapping.BaseToCurrentFrameCommand}" Padding="4,0" Margin="0,0,6,0" ToolTip="To = current frame" />
+                                <TextBlock Text="Blend" Style="{StaticResource Label}" Margin="0,0,3,0" />
+                                <TextBox Text="{Binding Mapping.BulkBaseBlend, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" Width="36"
+                                         ctl:NumberScrub.Step="1" ctl:NumberScrub.Minimum="0" ToolTip="Frames to blend in before and out after the range (0 = cut)" />
+                            </WrapPanel>
+                            <WrapPanel Margin="0,0,0,4">
+                                <TextBlock Text="Scale:" Style="{StaticResource Label}" />
+                                <TextBox Text="{Binding Mapping.BulkScale, UpdateSourceTrigger=LostFocus, StringFormat=0.###}" Width="56" Margin="0,0,3,0" ctl:NumberScrub.Step="0.01" ctl:NumberScrub.Minimum="0.01"
+                                         ToolTip="Size multiplier: 0.5 = half size, 1 = unchanged. Child bones and the mesh follow." />
+                                <Button Content="Set scale" Command="{Binding Mapping.SetScaleForSelectedCommand}" CommandParameter="{Binding SelectedItems, ElementName=BoneGrid}"
+                                        ToolTip="e.g. select L_Yari and set 0.7 for a shorter spear. Hidden (sheathed / stored) bones stay hidden." />
+                            </WrapPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding Mapping.Summary}" Style="{StaticResource Dim}" />
                             </StackPanel>
@@ -503,6 +549,14 @@
                                 </DataGridTemplateColumn>
                                 <DataGridComboBoxColumn Header="Rotation" Width="80" ItemsSource="{x:Static vm:BoneMappingViewModel.RotationModes}" SelectedItemBinding="{Binding Rotation, UpdateSourceTrigger=PropertyChanged}" />
                                 <DataGridComboBoxColumn Header="Translation" Width="98" ItemsSource="{x:Static vm:BoneMappingViewModel.TranslationModes}" SelectedItemBinding="{Binding Translation, UpdateSourceTrigger=PropertyChanged}" />
+                                <DataGridTextColumn Header="Scale" Width="46" Binding="{Binding Scale, StringFormat=0.###, UpdateSourceTrigger=LostFocus}" />
+                                <DataGridTemplateColumn Header="Base pose" Width="90" IsReadOnly="True">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding BaseText}" ToolTip="{Binding BaseToolTip}" TextTrimming="CharacterEllipsis" Foreground="{StaticResource DimTextBrush}" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                                 <DataGridTemplateColumn Header="Match" Width="*" MinWidth="70" IsReadOnly="True">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
@@ -590,7 +644,7 @@
                                     <RowDefinition />
                                 </Grid.RowDefinitions>
                                 <TextBlock Text="Animation" Style="{StaticResource Label}" />
-                                <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding TargetAnimations}" Text="{Binding BaseAnimation, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" MaxDropDownHeight="400" />
+                                <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding TargetAnimations}" ItemsPanel="{StaticResource VirtualPanel}" Text="{Binding BaseAnimation, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" MaxDropDownHeight="400" />
                                 <TextBlock Grid.Row="1" Text="Base pose" Style="{StaticResource Label}" Margin="0,3,6,0" />
                                 <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,3,0,0" ItemsSource="{x:Static vm:MainViewModel.BasePoseModes}" SelectedItem="{Binding BaseMode}" />
                             </Grid>

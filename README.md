@@ -14,6 +14,12 @@ meshes side by side, and writes a `.hkx` you can drop straight into the target's
 - **Retargeting that matches the manual workflow.** Rotations are copied parent-local (world space
   where the parents differ). Bone lengths are the target's own; the root chain is scaled by the
   hip-height ratio. Unmapped bones (weapons, wires, storage) come from a base animation of the target.
+- **Per-bone base pose.** Select bones in the Bone Mapping table and make them follow any animation
+  of the target (a held frame of your choice, played alongside or looped from a start frame) instead
+  of the retargeted motion, for the whole animation or only a frame range (blended in and out).
+  Useful when a limb looks odd after retargeting but natural in one of the target's own animations.
+- **Per-bone scale.** Resize any bone (and its mesh and children), e.g. a shorter `L_Yari`. Hidden
+  props stay hidden.
 - **Weapon visibility is kept.** Props that FromSoftware hides with scale 0.001 / 0.0001 stay hidden.
 - **Draw and sheathe.** The target's katana is drawn and sheathed when the source's is (the hand katana
   and the sheathed one, e.g. `Sheath_Katana` / `Katana_Storage`, swap visibility like in the source).
@@ -24,6 +30,11 @@ meshes side by side, and writes a `.hkx` you can drop straight into the target's
 - **Root motion.** Choose keep, extract from a bone, bake into the root, or remove. **Follow rotation**
   moves the Master bone's turn into the root motion yaw, so cameras that follow root motion rotate
   (for example in Souls AI Studio).
+- **Elden Ring Nightreign characters.** Players such as `c0000` load with all their animations from the
+  split `c0000_aXx.anibnd` files. The animation list can be filtered by TAE category (`a020`, `a030`…).
+- **Dark Souls III characters as sources.** DS3's Havok 2014 packfiles are read directly (game files
+  unpacked with UXM), so DS3 animations can be retargeted onto Sekiro or Elden Ring characters.
+  Exporting to a DS3 character is not supported.
 - **Mix characters.** A combo can mix animations of several source characters (e.g. c1310 and c5400 onto
   c7110), each retargeted with its own bone map, plus the target character's own animations played as
   they are.
@@ -76,7 +87,10 @@ See [tests/README.md](tests/README.md) to set up `tests/TestData`.
 3. Click **Auto-map** and review the bone mapping table. Unmapped rows are highlighted.
 4. Pick the source animation and click **Add to sequence**. Add more for a combo.
 5. Pick a **base animation** of the target. This is the export template, and the source of pose
-   and scale for unmapped bones. Use one that has root motion, e.g. `a000_003000`.
+   and scale for unmapped bones. Use one that has root motion, e.g. `a000_003000` (if it has none,
+   another target animation is used as the template so root motion is still written).
+   To give some bones their own base, select their rows, pick an animation and mode next to
+   **Base pose:** and click **Follow base**. **Reset base** goes back to the project's base.
 6. Check the result in the viewport, then tweak bones if needed.
 7. On the **Export** tab, set the frame range, root motion mode and Follow rotation, then click
    **Export**.

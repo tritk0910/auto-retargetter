@@ -17,6 +17,8 @@ public sealed class Skeleton
 
     public static Skeleton Load(string path, string compendiumPath = null)
     {
+        var bytes = File.ReadAllBytes(path);
+        if (Packfile.IsPackfile(bytes)) return Packfile.Read(bytes).ReadSkeleton(path);
         var root = HkFile.LoadSkeleton(path, compendiumPath);
         return FromRoot(root, path);
     }

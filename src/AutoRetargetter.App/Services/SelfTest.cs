@@ -150,6 +150,18 @@ public static class SelfTest
             vm.CurrentFrame = vm.Segments.Count > 1 ? (vm.Segments[1].Start + vm.Segments[1].End) / 2 : 0;
             DoEvents(800);
             Check(vm.Sources.Count == 2 && vm.Source.Assets == vm.Project.Sources[1].Assets, $"Source panel shows source 2 ({vm.Source.Info})");
+            // A character with several TAE categories (Elden Ring / Nightreign c0000): show the picker filtering one.
+            int withCats = vm.Sources.ToList().FindIndex(c => c.HasCategories);
+            if (withCats >= 0)
+            {
+                vm.ActiveSourceIndex = withCats;
+                DoEvents(300);
+                var cat = vm.Source.Categories.Skip(1).OrderByDescending(c => c.Key == "a020").First();
+                vm.Source.SelectedCategory = cat;
+                DoEvents(300);
+                Check(vm.Source.FilteredAnimations.Count > 0 && vm.Source.FilteredAnimations.All(a => AnimationSourceFile.CategoryOf(a) == cat.Key),
+                    $"category {cat.Label}: {vm.Source.FilteredAnimations.Count} animations listed");
+            }
         }
         else Console.WriteLine("[selftest] (no two-source project: window shown empty)");
         w.UpdateLayout();
@@ -511,6 +523,47 @@ public static class SelfTest
             vm.Undo();
             Check(vm.Project.Retarget.LeftHandGrip, "undo turns it back on");
             await vm.RebuildPreviewAsync();
+        }
+
+        Step("per-bone base pose");
+        {
+            var baseAnim2 = vm.Project.Target.Animations.Select(a => a.Name).FirstOrDefault(n => n != vm.Project.BaseAnimation && vm.Project.GetTargetClip(n).FrameCount > 1);
+            var rows = vm.Mapping.Rows.Where(r => r.TargetBone is "L_UpperArm" or "L_Forearm" or "L_Hand").ToList();
+            if (baseAnim2 != null && rows.Count == 3)
+            {
+                vm.ClearUndo();
+                vm.Mapping.BulkBaseAnimation = baseAnim2;
+                vm.Mapping.BulkBaseMode = BoneMappingViewModel.BaseModeOptions.First(o => o.Mode == BasePoseMode.FollowTime);
+                vm.Mapping.SetBaseForSelectedCommand.Execute(rows);
+                Check(rows.All(r => r.Entry.BaseAnimation == baseAnim2 && r.Rotation == RotationMode.Base && r.BaseText.StartsWith(baseAnim2)), $"3 arm bones follow {baseAnim2} ({rows[0].BaseText})");
+                await vm.RebuildPreviewAsync();
+                var own = vm.Project.GetTargetClip(baseAnim2);
+                var clip = vm.RetargetedClip;
+                int h = clip.Skeleton.IndexOf("L_Forearm"), last = clip.FrameCount - 1;
+                var expected = own.SamplePose(last * clip.FrameDuration / own.FrameDuration)[h];
+                Check(MathF.Abs(Quaternion.Dot(clip.Frames[last][h].Rotation, expected.Rotation)) > 0.99999f, "preview forearm = its base animation");
+                vm.Undo();
+                var back = vm.Mapping.Rows.First(r => r.TargetBone == "L_Hand");
+                Check(back.Entry.BaseAnimation == null && back.Rotation != RotationMode.Base, $"undo restores mapping ({back.Rotation})");
+
+                // Only frames 10–20: retargeted elsewhere (rotation mode kept), base inside.
+                var rows2 = vm.Mapping.Rows.Where(r => r.TargetBone is "L_UpperArm" or "L_Forearm" or "L_Hand").ToList();
+                var mode0 = rows2[1].Rotation;
+                vm.Mapping.BulkBaseFrom = 10; vm.Mapping.BulkBaseTo = 20; vm.Mapping.BulkBaseBlend = 3;
+                vm.Mapping.SetBaseForSelectedCommand.Execute(rows2);
+                Check(rows2.All(r => r.Entry.BaseFrom == 10 && r.Entry.BaseTo == 20 && r.Entry.BaseBlend == 3 && r.BaseText.Contains("[10–20 ±3]")) && rows2[1].Rotation == mode0,
+                    $"range 10–20 set, rotation kept ({rows2[1].BaseText}, {rows2[1].Rotation})");
+                await vm.RebuildPreviewAsync();
+                var clip2 = vm.RetargetedClip;
+                var inside = own.SamplePose(5 * clip2.FrameDuration / own.FrameDuration)[h];
+                Check(clip2.FrameCount <= 15 || MathF.Abs(Quaternion.Dot(clip2.Frames[15][h].Rotation, inside.Rotation)) > 0.99999f, "frame 15 follows the base");
+                vm.Mapping.ClearBaseForSelectedCommand.Execute(rows2);
+                Check(rows2.All(r => !r.Entry.HasBaseRange && r.BaseText == ""), "Reset base clears the range");
+                vm.Mapping.BulkBaseFrom = null; vm.Mapping.BulkBaseTo = null;
+                vm.Undo(); vm.Undo();
+                await vm.RebuildPreviewAsync();
+            }
+            else Console.WriteLine("[selftest] skipped: no second target animation / arm bones");
         }
 
         Step("picking another animation restarts from its first frame");

@@ -205,3 +205,12 @@ public static class Synth
         };
     }
 }
+
+/// <summary>A theory that is skipped when the Sekiro game files are not installed.</summary>
+public sealed class GameTheoryAttribute : TheoryAttribute
+{
+    public GameTheoryAttribute()
+    {
+        if (!Data.GameAvailable) Skip = $"Sekiro game files not found in {Data.GameChr}";
+    }
+}

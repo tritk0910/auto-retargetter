@@ -17,6 +17,12 @@ public static class Program
             return SelfTest.Run(args.Skip(1).ToArray());
         }
 
+        if (args.Length > 0 && args[0].Equals("--render", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Console.IsOutputRedirected) AttachConsole(-1);
+            return RenderSheet.Run(args.Skip(1).ToArray());
+        }
+
         var app = new App();
         app.InitializeComponent();
         return app.Run();

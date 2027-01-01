@@ -9,6 +9,22 @@ public sealed class AnimationSourceFile
     public string Name { get; init; }           // e.g. "a000_003026"
     public string Origin { get; init; }         // path of the loose file or the bnd it came from
     public Func<byte[]> ReadBytes { get; init; }
+    /// <summary>
+    /// Compendium of the file this animation came from, when it differs from the character's (Elden Ring /
+    /// Nightreign split anibnds: c0000_a0x.anibnd… each have their own). Null = <see cref="CharacterAssets.CompendiumBytes"/>.
+    /// </summary>
+    public byte[] Compendium { get; init; }
+    /// <summary>Name of the anibnd it came from (e.g. "c0000_a2x"); null for the main one or loose files.</summary>
+    public string Package { get; init; }
+
+    /// <summary>
+    /// TAE category: the "aXXX" part of the name. FromSoftware's TAE files group animations this way
+    /// (Elden Ring / Nightreign a20.tae holds a020_*; Sekiro enemies keep everything in a000).
+    /// </summary>
+    public string Category => CategoryOf(Name);
+
+    public static string CategoryOf(string name) =>
+        name != null && name.Length > 4 && name[0] is 'a' or 'A' && name.IndexOf('_') is int u and > 1 ? name[..u].ToLowerInvariant() : "";
 
     public override string ToString() => Name;
 }
@@ -31,11 +47,23 @@ public sealed class CharacterAssets
 
     public AnimationClip LoadAnimation(AnimationSourceFile file)
     {
-        var root = Havok.HkFile.Load(file.ReadBytes(), CompendiumBytes);
-        var clip = AnimationClip.FromRoot(root, Skeleton);
+        var bytes = file.ReadBytes();
+        // Dark Souls III / Bloodborne: Havok 2014 packfiles (read only).
+        var clip = Havok.Packfile.IsPackfile(bytes)
+            ? Havok.Packfile.Read(bytes).ReadAnimation(Skeleton)
+            : AnimationClip.FromRoot(Havok.HkFile.Load(bytes, file.Compendium ?? CompendiumBytes), Skeleton);
         clip.Name = file.Name;
         return clip;
     }
+
+    /// <summary>Compendium file (path) for an animation: its own package's when it has one.</summary>
+    public string CompendiumPathFor(AnimationSourceFile file) =>
+        file?.Compendium == null ? CompendiumPath
+        : WriteTemp(Path.Combine(TempDir, $"{Name}_{file.Package ?? "anim"}.compendium"), file.Compendium);
+
+    /// <summary>TAE categories (see <see cref="AnimationSourceFile.Category"/>) with their animation counts, in order.</summary>
+    public List<(string Category, int Count)> Categories =>
+        Animations.GroupBy(a => a.Category).OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => (g.Key, g.Count())).ToList();
 
     public AnimationSourceFile FindAnimation(string name) =>
         Animations.FirstOrDefault(a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -99,7 +127,7 @@ public sealed class CharacterAssets
         var compPath = compendiumPath ?? Directory.EnumerateFiles(folder, "*.compendium").FirstOrDefault();
         byte[] comp = compPath != null ? File.ReadAllBytes(compPath) : null;
 
-        var skel = Skeleton.FromRoot(LoadHkx(File.ReadAllBytes(skeletonPath), comp), skeletonPath);
+        var skel = ReadSkeleton(File.ReadAllBytes(skeletonPath), comp, skeletonPath);
         var anims = Directory.EnumerateFiles(folder, "*.hkx")
             .Where(f => !f.Equals(skeletonPath, StringComparison.OrdinalIgnoreCase) && !Path.GetFileName(f).Contains("skeleton", StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f)
@@ -136,6 +164,11 @@ public sealed class CharacterAssets
         }
         else chrbnd = FindChrFile(dir, chrId, ".chrbnd");
 
+        // Elden Ring / Nightreign players keep the skeleton (and TAE) in cXXXX.anibnd and the animations in
+        // cXXXX_a0x.anibnd, cXXXX_a00_hi.anibnd…: a split file given directly loads the main one.
+        var split = Regex.Match(Path.GetFileName(anibnd), @"^(c\d{4})_[^.]+\.anibnd", RegexOptions.IgnoreCase);
+        if (split.Success && FindSibling(dir, split.Groups[1].Value, ".anibnd") is string main) anibnd = main;
+
         var bnd = BND4.Read(anibnd);
         var skelFile = bnd.Files.FirstOrDefault(f => Path.GetFileName(f.Name).Equals("skeleton.hkx", StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidDataException("No skeleton.hkx in " + Path.GetFileName(anibnd));
@@ -147,16 +180,18 @@ public sealed class CharacterAssets
             compPath = WriteTemp(Path.Combine(TempDir, $"{chrId}_{Path.GetFileName(compFile.Name)}"), comp);
         }
 
-        var skel = Skeleton.FromRoot(LoadHkx(skelFile.Bytes, comp), anibnd + "|skeleton.hkx");
-        var anims = bnd.Files
-            .Where(f => f.Name.EndsWith(".hkx", StringComparison.OrdinalIgnoreCase) && AnimName.IsMatch(Path.GetFileNameWithoutExtension(Path.GetFileName(f.Name))))
-            .OrderBy(f => f.Name)
-            .Select(f =>
-            {
-                var bytes = f.Bytes;
-                return new AnimationSourceFile { Name = Path.GetFileNameWithoutExtension(Path.GetFileName(f.Name)), Origin = anibnd, ReadBytes = () => bytes };
-            })
-            .ToList();
+        var skel = ReadSkeleton(skelFile.Bytes, comp, anibnd + "|skeleton.hkx");
+        var anims = BndAnimations(bnd, anibnd, null, null);
+        var names = new HashSet<string>(anims.Select(a => a.Name), StringComparer.OrdinalIgnoreCase);
+        foreach (var part in SplitAnibnds(Path.GetDirectoryName(anibnd), chrId, anibnd))
+        {
+            var pb = BND4.Read(part);
+            var pc = pb.Files.FirstOrDefault(f => f.Name.EndsWith(".compendium", StringComparison.OrdinalIgnoreCase))?.Bytes;
+            string package = Regex.Replace(Path.GetFileName(part), @"\.anibnd.*$", "", RegexOptions.IgnoreCase);
+            foreach (var a in BndAnimations(pb, part, pc, package))
+                if (names.Add(a.Name)) anims.Add(a);
+        }
+        anims.Sort((x, y) => string.Compare(x.Name, y.Name, StringComparison.OrdinalIgnoreCase));
 
         var assets = new CharacterAssets
         {
@@ -171,6 +206,46 @@ public sealed class CharacterAssets
         else assets.ModelError = $"no {chrId}.chrbnd(.dcx) found next to the anibnd or in the game's chr folder";
         return assets;
     }
+
+    private static List<AnimationSourceFile> BndAnimations(BND4 bnd, string origin, byte[] compendium, string package) =>
+        bnd.Files
+            .Where(f => f.Name.EndsWith(".hkx", StringComparison.OrdinalIgnoreCase) && AnimName.IsMatch(Path.GetFileNameWithoutExtension(Path.GetFileName(f.Name))))
+            .Select(f =>
+            {
+                var bytes = f.Bytes;
+                return new AnimationSourceFile
+                {
+                    Name = Path.GetFileNameWithoutExtension(Path.GetFileName(f.Name)), Origin = origin, ReadBytes = () => bytes,
+                    Compendium = compendium, Package = package,
+                };
+            })
+            .ToList();
+
+    /// <summary>
+    /// The split animation anibnds next to a main cXXXX.anibnd (cXXXX_a0x, cXXXX_a00_hi…), high-detail ones first
+    /// (an animation found in several keeps the first).
+    /// </summary>
+    private static List<string> SplitAnibnds(string dir, string chrId, string main)
+    {
+        if (string.IsNullOrEmpty(chrId) || !Directory.Exists(dir)) return new();
+        int Rank(string f) => f.Contains("_lo.", StringComparison.OrdinalIgnoreCase) ? 2 : f.Contains("_md.", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        var rx = new Regex($@"^{chrId}_[^.]+\.anibnd(\.dcx)?$", RegexOptions.IgnoreCase);
+        return Directory.EnumerateFiles(dir)
+            .Where(f => rx.IsMatch(Path.GetFileName(f)) && !f.Equals(main, StringComparison.OrdinalIgnoreCase))
+            // Prefer the .dcx when both a packed and an unpacked copy exist.
+            .GroupBy(f => Regex.Replace(Path.GetFileName(f), @"\.dcx$", "", RegexOptions.IgnoreCase), StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.OrderByDescending(f => f.EndsWith(".dcx", StringComparison.OrdinalIgnoreCase)).First())
+            .OrderBy(Rank).ThenBy(f => f, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>Skeleton from a tagfile (Sekiro, Elden Ring…) or a packfile (Dark Souls III, Bloodborne).</summary>
+    private static Skeleton ReadSkeleton(byte[] bytes, byte[] compendium, string sourcePath) =>
+        Havok.Packfile.IsPackfile(bytes) ? Havok.Packfile.Read(bytes).ReadSkeleton(sourcePath)
+        : Skeleton.FromRoot(LoadHkx(bytes, compendium), sourcePath);
+
+    /// <summary>True when the character's animations are Havok packfiles (DS3…): they can be retargeted from, not exported to.</summary>
+    public bool IsPackfile => Animations.FirstOrDefault() is { } a && Havok.Packfile.IsPackfile(a.ReadBytes());
 
     private static Havoc.Objects.IHkObject LoadHkx(byte[] bytes, byte[] compendium)
     {

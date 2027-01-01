@@ -43,6 +43,52 @@ public sealed class BoneMapEntry
     /// <summary>0..1 confidence of the automatic match (1 for exact).</summary>
     public float Confidence { get; set; }
 
+    /// <summary>
+    /// Target animation this bone takes its base pose from (when its rotation is <see cref="RotationMode.Base"/>,
+    /// or it has no source bone / track) instead of the project's base animation. Null = the project's.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string BaseAnimation { get; set; }
+
+    /// <summary>How this bone's base animation plays (first frame, follow time, loop). Null = the project's setting.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BasePoseMode? BaseMode { get; set; }
+
+    /// <summary>
+    /// Where on the base animation's timeline this bone starts (frame of that animation): FirstFrame holds this
+    /// frame, FollowTime plays from it, Loop loops starting from it. Null = frame 0.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? BaseFrame { get; set; }
+
+    /// <summary>
+    /// Size multiplier for the bone (and so its mesh and child bones), e.g. a smaller spear (L_Yari). Applied only
+    /// while the bone is visible, so hidden props stay hidden. Null = 1.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? Scale { get; set; }
+
+    /// <summary>
+    /// Output frames (the sequence timeline) where the bone follows its base pose; outside them it is retargeted
+    /// as usual (its rotation mode). Null From = from the start, null To = to the end; both null = no range
+    /// (Base bones follow the base everywhere). The base animation's time starts at From.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? BaseFrom { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? BaseTo { get; set; }
+
+    /// <summary>Frames to blend in before <see cref="BaseFrom"/> and out after <see cref="BaseTo"/>. Null = 0 (cut).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? BaseBlend { get; set; }
+
+    [JsonIgnore] public bool HasBaseRange => BaseFrom != null || BaseTo != null;
+
+    [JsonIgnore] public bool HasScale => Scale is { } s && s > 0 && MathF.Abs(s - 1) > 1e-6f;
+
+    [JsonIgnore] public bool HasOwnBase => !string.IsNullOrEmpty(BaseAnimation) || BaseMode != null || BaseFrame > 0;
+
     [JsonIgnore] public bool IsMapped => !string.IsNullOrEmpty(SourceBone);
 }
 
@@ -82,6 +128,13 @@ public sealed class BoneMap
             e.Translation = p.Translation;
             e.Match = p.Match;
             e.Confidence = p.Confidence;
+            e.BaseAnimation = p.BaseAnimation;
+            e.BaseMode = p.BaseMode;
+            e.BaseFrame = p.BaseFrame;
+            e.Scale = p.Scale;
+            e.BaseFrom = p.BaseFrom;
+            e.BaseTo = p.BaseTo;
+            e.BaseBlend = p.BaseBlend;
         }
         BoneMapper.AssignDefaultModes(map, source, target, onlyAuto: true);
         return map;
@@ -124,6 +177,33 @@ public static class BoneMapper
             map.Entries.Add(e);
         }
 
+        // Pass 1b: the bone carrying the hip height between the root and the pelvis has a different name per game
+        // (Sekiro "Root": Master → Root → Pelvis; Elden Ring / Nightreign "RootPos": Master → RootPos → Pelvis).
+        // Without it the target's hips never go up or down (crouches float above the ground).
+        int tHip = HipIndex(target), sHip = HipIndex(source);
+        if (tHip >= 0 && sHip >= 0)
+        {
+            int tc = target.ParentIndices[tHip], sc = source.ParentIndices[sHip];
+            if (tc >= 0 && sc >= 0 && target.ParentIndices[tc] >= 0 && target.ParentIndices[target.ParentIndices[tc]] < 0
+                && source.ParentIndices[sc] >= 0 && source.ParentIndices[source.ParentIndices[sc]] < 0
+                && map[target.BoneNames[tc]] is { IsMapped: false } carrier && !used.Contains(source.BoneNames[sc]))
+            {
+                // When the target's spine hangs off the carrier but the source's off a rotation helper below it
+                // (Elden Ring RootRotY → RootRotXZ), take that helper: the spine base then turns like the source's,
+                // and the hip height still comes through (SourceScaled works across the hierarchy).
+                string pick = source.BoneNames[sc];
+                int tSpine = target.IndexOf("Spine"), sSpine = source.IndexOf("Spine");
+                if (tSpine >= 0 && sSpine >= 0 && target.ParentIndices[tSpine] == tc)
+                {
+                    int ss = source.ParentIndices[sSpine];
+                    for (int a = ss; a >= 0; a = source.ParentIndices[a])
+                        if (a == sc) { pick = source.BoneNames[ss]; break; }
+                }
+                Set(carrier, pick, MatchKind.Fuzzy, 0.85f);
+                used.Add(carrier.SourceBone);
+            }
+        }
+
         // Pass 2: fuzzy for what's left; must be the same side (L/R) and have a mapped/compatible parent.
         foreach (var e in map.Entries.Where(e => !e.IsMapped))
         {
@@ -162,6 +242,8 @@ public static class BoneMapper
     public static void AssignDefaultModes(BoneMap map, Skeleton source, Skeleton target, bool onlyAuto)
     {
         var resolved = map.Resolve(source, target);
+        var (srcRef, _) = source.ToModelSpaceRT(source.ReferencePose);
+        var (dstRef, _) = target.ToModelSpaceRT(target.ReferencePose);
         for (int t = 0; t < target.BoneCount; t++)
         {
             var e = map[target.BoneNames[t]];
@@ -177,11 +259,29 @@ public static class BoneMapper
             int sp = source.ParentIndices[s];
             bool parentsMatch = (tp < 0 && sp < 0) || (tp >= 0 && sp >= 0 && resolved[tp] == sp);
             e.Rotation = parentsMatch ? RotationMode.Local : RotationMode.World;
+            // Bones whose axes differ at rest (Sekiro "Root" points up along X, Elden Ring "RootRotXZ" along Y):
+            // copying the world rotation would turn the target bone by that difference; copy the change from rest.
+            if (!parentsMatch && AngleDeg(srcRef[s], dstRef[t]) > WorldDeltaThreshold) e.Rotation = RotationMode.WorldDelta;
+            // Under a WorldDelta parent the target parent is turned differently from the source one at rest, so a
+            // copied local rotation would carry that difference down the chain: take the world rotation instead.
+            else if (e.Rotation == RotationMode.Local && tp >= 0 && map[target.BoneNames[tp]] is { Rotation: RotationMode.WorldDelta, IsMapped: true }
+                     && resolved[tp] >= 0 && AngleDeg(srcRef[resolved[tp]], dstRef[tp]) > WorldDeltaThreshold)
+                e.Rotation = AngleDeg(srcRef[s], dstRef[t]) > WorldDeltaThreshold ? RotationMode.WorldDelta : RotationMode.World;
             // The root bone and the IK/foot targets hanging off it carry real motion in their translation.
             bool rootChain = tp < 0 || target.ParentIndices[tp] < 0;
             e.Translation = rootChain ? TranslationMode.SourceScaled : TranslationMode.Target;
         }
     }
+
+    /// <summary>Rest-pose difference (degrees) above which a World-mapped bone uses WorldDelta.</summary>
+    public const float WorldDeltaThreshold = 30;
+
+    private static float AngleDeg(System.Numerics.Quaternion a, System.Numerics.Quaternion b) =>
+        2 * MathF.Acos(Math.Min(1, MathF.Abs(System.Numerics.Quaternion.Dot(System.Numerics.Quaternion.Normalize(a), System.Numerics.Quaternion.Normalize(b))))) * 180 / MathF.PI;
+
+    /// <summary>The pelvis bone ("Pelvis" / "Hips"), -1 when there is none.</summary>
+    public static int HipIndex(Skeleton s) =>
+        Array.FindIndex(s.BoneNames, n => n.Equals("Pelvis", StringComparison.OrdinalIgnoreCase) || n.Equals("Hips", StringComparison.OrdinalIgnoreCase));
 
     private static bool ParentsCompatible(BoneMap map, Skeleton source, Skeleton target, string targetBone, string sourceBone)
     {

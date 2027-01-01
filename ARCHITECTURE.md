@@ -40,8 +40,37 @@ FlverModel.Load(flverBytes, skeleton) = CPU mesh for preview; bone indices alrea
   reference-pose offset (c7110 `R_Katana` sits 1.7 m from `R_Hand` in the reference pose; the grip offset
   of ~0.1 m only exists in animations).
 * Unmapped target bones (weapons, wires, storage…) come from the base animation (`BasePoseMode`).
+* Per-bone base: `BoneMapEntry.BaseAnimation` / `BaseMode` / `BaseFrame` (null = the project's / frame 0) give a
+  Base bone its own target animation, play mode and start frame (FirstFrame holds it, FollowTime / Loop play from it), loaded through `RetargetOptions.ResolveBaseAnimation`. Scale (visibility)
+  still comes from the project's base animation. The left-hand grip IK is skipped when the left hand,
+  forearm or upper arm follows a base pose. Saved in projects and presets.
+* Base frame range: `BaseFrom` / `BaseTo` / `BaseBlend` limit a bone's own base to those output frames.
+  `Retargeter.ApplyBaseRanges` runs on the finished clip (`RetargetProject.WithBaseRanges`, after the sequence
+  is built, so frames are the timeline's; per animation in batch export): slerp/lerp towards the base pose with
+  weight 1 inside the range, smoothstep over BaseBlend frames outside. The base animation's time starts at
+  BaseFrom. Ranged bones keep their rotation mode (a Base bone gets back its auto-map mode) and are skipped
+  by the per-frame own-base logic.
+* Same skeleton with "pass through" on: `Retargeter.PassThrough` copies the source animation unchanged except
+  bones set to `RotationMode.Base`, which take their (own or project) base pose. Auto-map never sets Base on
+  a same-skeleton map, so an untouched map is still an exact copy.
+* Per-bone scale: `BoneMapEntry.Scale` multiplies the bone's scale after everything else (weapon visibility
+  included), only while it is visible (`IsHidden`), so stored / sheathed props stay hidden. Pass-through
+  applies it and the weapon scale too.
+* Export template: when the base animation file has no `hkaDefaultAnimatedReferenceFrame` (58 of c7400's
+  157 animations, e.g. `a000_000000`), `ExportTo` uses another target animation that has one.
 * The manual workflow left helper bones (twist, knee, skirt…) at rest; we transfer them. Set a bone to
   `RotationMode.Base` to reproduce the old behaviour.
+* Bones whose rest orientation differs by more than 30° and whose parents differ use `WorldDelta` (copy
+  the change from rest), and their children `World`: Sekiro `Jaw`, bow helpers, and the Elden Ring hip
+  carrier below. `Source`/`SourceScaled` translation is measured from the source bone the target parent maps
+  to, so it also works when the source has extra bones in between.
+* Hip carrier: Sekiro `Master → Root → Pelvis/Spine`, Elden Ring / Nightreign `Master → RootPos → Pelvis`
+  and `RootPos → RootRotY → RootRotXZ → Spine`. Auto-map maps the target carrier to the bone the source
+  spine hangs off (`Root ← RootRotXZ`, `RootPos ← Root` the other way), marked fuzzy. Without it the hips
+  never move up or down (crouches float).
+* A source bone without a track in the clip (Elden Ring partial animations: 42 of 150 bones in c0000
+  a000_027060, no fingers / helpers) is treated as unmapped: the target bone comes from the base
+  animation instead of the source's reference T-pose. A combo with such items is retargeted item by item.
 * When the user edits a mapping row, set `Match = MatchKind.Manual` so presets/refresh keep it.
 * Scale = weapon visibility. FromSoftware hides props with scale 0.001 / 0.0001 (e.g. c5400 `L_Yari`,
   `Katana_Storage`, `world_Yari`). Scale always comes from the target's base animation (also in
@@ -70,6 +99,27 @@ Retargeting already keeps the turn (Master rotation copied, root motion cloned).
   DDS in `chr\cXXXX.texbnd.dcx` (the chr id from the texture path, e.g. c5409 for c5400) or
   `parts\common_body.tpf.dcx` (FC_A_0000_*). Uploaded compressed (BC1/BC7) to the GPU (`TextureLibrary`).
 * `a000_003026` etc.: `aXXX_YYYYYY` naming; anibnd IDs `1000000000 + YYYYYY` for a000.
+
+### Elden Ring Nightreign / split anibnds
+* Players (`c0000`) keep the skeleton and the TAE files in `c0000.anibnd.dcx` and the animations in
+  `c0000_a0x … c0000_a9x`, `c0000_a00_hi/md/lo.anibnd.dcx`, each with its own compendium (`a0x.compendium`…).
+  `CharacterAssets.LoadBnd` reads them all (an animation in several keeps the first: hi before md before lo)
+  and stores the compendium per animation (`AnimationSourceFile.Compendium`; export uses
+  `CompendiumPathFor(template)`). Giving one of the split files loads the main one.
+* TAE category = the `aXXX` prefix (`AnimationSourceFile.Category`): `a20.tae` (TAE id 2020) holds the
+  `a020_*` animations. The app filters the animation list by it.
+* The c0000 chrbnd FLVER has bones only (the body is in `parts`), so the viewport shows the skeleton.
+* Nightreign ships `oo2core_9_win64.dll`; `OodleLocator` accepts 6, 8 or 9.
+
+### Dark Souls III / Havok 2014 packfiles (`Havok/Packfile.cs`)
+* DS3 hkx files are binary **packfiles** (`57E0E057 10C0C010`, `hk_2014.1.0-r1`, 64-bit little-endian), not
+  tagfiles, and Havoc only reads tagfiles. `Packfile` reads the `__data__` section with its local / global /
+  virtual fixups and reads objects at the fixed hk2014 x64 member offsets: `hkaSkeleton`, `hkaAnimationBinding`,
+  `hkaSplineCompressedAnimation` (same spline data as 2016, decoded by `SplineCodec`),
+  `hkaInterleavedUncompressedAnimation`, `hkaDefaultAnimatedReferenceFrame`. It produces `Skeleton` /
+  `AnimationClip` directly; `CharacterAssets`, `Skeleton.Load` and `AnimationClip.Load` pick it by the magic.
+* Read only: a DS3 character can be a source. `ExportTo` refuses a packfile template (target) with a clear message.
+* Checked: every animation of c0000 (4237, split anibnds), c5280 and a dozen other DS3 characters decodes.
 
 ### Mixed sequences (`SequenceItem.FromTarget`)
 A sequence item can be an animation of the TARGET character, played as is. When the sequence has one,
